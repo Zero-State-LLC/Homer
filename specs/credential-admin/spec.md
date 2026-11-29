@@ -1,9 +1,10 @@
 # Homer credentials administration
 
-Status: accepted by Danny on 2026-11-25 for slices 1 and 2 as #32 built them
-(ZER-25, ZER-26; ZER-86). Slices 3 to 7 stay proposed until the six open decisions
-at the end are made. Requested by Danny on 2026-11-21.
-No live credentials, permissions or provider settings are changed by this proposal.
+Status: slices 1 and 2 were accepted by Daniel on 2026-11-25 as built in #32
+(ZER-25, ZER-26; ZER-86). Daniel subsequently approved the six design decisions
+below and the synthetic implementation scope for slice 3 (ZER-27). Slices 4 to 7
+retain the delivery contract's implementation and qualification dependencies.
+Real writes and production activation require separate release approval.
 
 ## Intent
 
@@ -259,6 +260,70 @@ services can consume them. Verify plan limits and binding permissions during
 implementation. Current docs describe a beta account secret limit, so do not assume
 unlimited versions across all developers.
 
-Open decisions: initial provider list, credential-operator membership, production
-activation authority, which developer integrations are centrally held, overlap
-budgets and recovery owner. These must be explicit before enabling live key writes.
+### Approved design decisions
+
+1. **Providers.** Start with a synthetic provider. The first real qualification
+   target is a project-scoped Langfuse Ingestion key for one allowlisted Homer
+   staging Worker and a dedicated staging project, subject to role availability.
+   Use separate Viewer credentials only where a supported consumer needs reads.
+   Prefer native R2 bindings for Homer Workers. An external Langfuse export uses
+   a bucket-scoped S3 credential restricted to the landing bucket. Keep webhook
+   signing on a separate manual provider workflow until qualified.
+2. **Operators.** Daniel is the initial human operator. A named human backup
+   requires confirmed availability, an explicit Actor Identity Binding and exact
+   Project/environment grants. Catalog administration and developer membership
+   confer no credential powers. Agents use action-scoped workload identities.
+3. **Production authority.** Daniel approves release. A second enrolled human
+   reviews the candidate version, expected revision, consumer list and recovery
+   plan. Require fresh authentication and bind approval to that reviewed scope.
+   Changes invalidate approval. Keep routine activation disabled until both
+   humans are enrolled and the release gate passes.
+4. **Central holdings.** Hold team service credentials and explicitly approved
+   developer-owned integrations required by a named Homer-hosted workload.
+   Prefer scoped provider grants. Keep personal and local CLI credentials local.
+   Record ownership and delegation and remove delegation on offboarding.
+5. **Overlap.** Budget at most 60 minutes for Langfuse and external R2 S3 keys
+   and 15 minutes for webhook signing after dual-signature handling is proven.
+   Measure from the first consumer switch and verify against staging propagation.
+   Single-active providers have zero planned overlap and a scheduled cutover.
+   Revoke after all consumers pass. At deadline, roll back while the prior
+   credential remains valid or escalate for an explicit incident decision.
+   Confirmed compromise uses immediate provider revocation.
+6. **Recovery.** Daniel owns recovery. Before production release, the named
+   backup must demonstrate out-of-band Cloudflare and applicable provider access.
+   Keep the runbook independently accessible. Drill partial cutover, failed
+   revocation, reissue and Homer or broker loss. Keep bootstrap and break-glass
+   credentials outside the broker's management surface.
+
+### ZER-27 backend and validation contract
+
+- Synthetic implementation uses the dedicated broker, a fixture secret backend
+  with a metadata-only reconciliation interface and a controlled validation
+  adapter. Admit only the bounded write-only submission and sanitized operation
+  readback. No production activation, issued-key creation or live revocation is
+  part of this slice.
+- Authorize the exact Actor, owner, Project and environment. Require an
+  idempotency key and expected revision. Reserve the durable operation and its
+  unique candidate locator before writing. A repeated authorized submission
+  returns the same receipt without retaining the request body. On timeout or
+  restart, reconcile by the reserved locator and backend metadata. Leave
+  ambiguous results in reconciling and track orphan candidates. Never replace
+  the active version during candidate submission or validation.
+- Each adapter declares credential shape, fixed allowlisted destination,
+  permitted probe, sanitized evidence and supported lifecycle capabilities.
+  Reject redirects and operator-supplied targets. Test rejection, lost response,
+  restart and duplicate submission through the public boundary. Check browser
+  storage, telemetry, errors and archives for synthetic canary leakage.
+- Prefer Cloudflare Secrets Store for real qualification. Demonstrate that
+  account-scoped permissions are contained by an infrastructure boundary,
+  separate broker and deployment identities, and verify quota and metadata
+  reconciliation. Naming conventions do not isolate environments. If those
+  conditions fail, qualify per-Worker versioned secrets on a dedicated staging
+  Worker with an undeployed candidate version and equivalent isolation and
+  reconciliation. The catalog Worker receives no secret-management access.
+- Qualify Langfuse using an authenticated synthetic ingestion event and
+  independent receipt confirmation in the intended staging project. A health
+  endpoint does not establish key scope. Real staging requires named identities,
+  approved secure submission, an enrolled staging credential, and an allowlisted
+  consumer. ZER-28 additionally requires actual per-consumer functional checks,
+  propagation evidence and provider-side revocation evidence before completion.
