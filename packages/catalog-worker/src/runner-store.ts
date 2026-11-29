@@ -1,3 +1,9 @@
+import {
+  encodeControllerReport,
+  type Report as ControllerReport,
+  type Receipt as ControllerReceipt,
+} from "@zs-home/shared-contracts/runner-report";
+export type { Report as ControllerReport } from "@zs-home/shared-contracts/runner-report";
 import { MACHINE_ID } from "@zs-home/shared-contracts/fleet";
 import { DurableObject } from "cloudflare:workers";
 import type { FleetMachine, FleetReport } from "@zs-home/shared-contracts/workers";
@@ -207,15 +213,6 @@ const FLEET_RESERVATION_MS = 60 * 60 * 1000;
 /** A principal's reports received, or reserved and not yet committed, since a time. */
 const RECENT_FLEET_REPORTS =
   "SELECT (SELECT count(*) FROM fleet_reports WHERE principal_digest=? AND received_ms>?) + (SELECT count(*) FROM fleet_reservations WHERE principal_digest=? AND reserved_ms>?) AS n";
-export interface ControllerReport {
-  reportId: string;
-  operationId: string;
-  revision: number;
-  observedAt: string;
-  listener: "running" | "stopped" | "unknown";
-  job: "busy" | "idle" | "unknown";
-  acceptingJobs: boolean | null;
-}
 function parseControllerReport(value: unknown): ControllerReport {
   const v = object(value, [
     "reportId",
@@ -242,7 +239,7 @@ function parseControllerReport(value: unknown): ControllerReport {
     !(v.acceptingJobs === null || typeof v.acceptingJobs === "boolean")
   )
     throw new Error("invalid_config");
-  // Fixed field order is the wire receipt digest contract.
+  // Return a plain validated report for storage and observation readback.
   return {
     reportId: v.reportId,
     operationId: v.operationId,
@@ -252,12 +249,6 @@ function parseControllerReport(value: unknown): ControllerReport {
     job: v.job,
     acceptingJobs: v.acceptingJobs,
   } as ControllerReport;
-}
-interface ControllerReceipt {
-  reportId: string;
-  operationId: string;
-  receivedAt: string;
-  digest: string;
 }
 type ReportRow = {
   report: string;
@@ -514,11 +505,7 @@ export class RunnerFleetObject extends DurableObject<unknown> {
   }
   async controllerReport(machineId: string, principal: string, input: unknown) {
     const report = parseControllerReport(input);
-    const encoded = JSON.stringify(report);
-    const digest = Array.from(
-      new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(encoded))),
-      (n) => n.toString(16).padStart(2, "0"),
-    ).join("");
+    const { encoded, digest } = await encodeControllerReport(report);
     return this.ctx.storage.transactionSync(() => {
       const command = this.controllerPoll(machineId, principal);
       if (!command) return "forbidden";
@@ -565,12 +552,7 @@ export class RunnerFleetObject extends DurableObject<unknown> {
       .reverse()
       .map((row) => ({
         report: parseControllerReport(JSON.parse(row.report)),
-        receipt: JSON.parse(row.receipt) as {
-          reportId: string;
-          operationId: string;
-          receivedAt: string;
-          digest: string;
-        },
+        receipt: JSON.parse(row.receipt) as ControllerReceipt,
         principalDigest: row.principal_digest,
         bindingRevision: row.binding_revision,
       }));

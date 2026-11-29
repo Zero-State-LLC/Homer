@@ -1,26 +1,15 @@
+import {
+  encodeControllerReport,
+  type Observation,
+  type Report,
+} from "@zs-home/shared-contracts/runner-report";
+export type { Observation, Report, Receipt } from "@zs-home/shared-contracts/runner-report";
 import { MACHINE_ID } from "@zs-home/shared-contracts/fleet";
 export interface Command {
   machineId: string;
   revision: number;
   operationId: string;
   desiredState: "enabled" | "maintenance";
-}
-export interface Observation {
-  listener: "running" | "stopped" | "unknown";
-  job: "busy" | "idle" | "unknown";
-  acceptingJobs: boolean | null;
-}
-export interface Report extends Observation {
-  reportId: string;
-  operationId: string;
-  revision: number;
-  observedAt: string;
-}
-export interface Receipt {
-  reportId: string;
-  operationId: string;
-  receivedAt: string;
-  digest: string;
 }
 export interface Transport {
   poll(): Promise<unknown>;
@@ -141,23 +130,7 @@ export function createController(options: ControllerOptions) {
         code: error instanceof ReportRejected ? "report_rejected" : "transport_failed",
       };
     }
-    const bytes = await crypto.subtle.digest(
-      "SHA-256",
-      new TextEncoder().encode(
-        JSON.stringify({
-          reportId: report.reportId,
-          operationId: report.operationId,
-          revision: report.revision,
-          observedAt: report.observedAt,
-          listener: report.listener,
-          job: report.job,
-          acceptingJobs: report.acceptingJobs,
-        }),
-      ),
-    );
-    const digest = Array.from(new Uint8Array(bytes), (byte) =>
-      byte.toString(16).padStart(2, "0"),
-    ).join("");
+    const { digest } = await encodeControllerReport(report);
     if (
       !object(receipt) ||
       Object.keys(receipt).sort().join() !== "digest,operationId,receivedAt,reportId" ||

@@ -4,7 +4,7 @@ Baseline: `fbe8984`. Start at the [authority map](../map.md) and [glossary](../.
 
 | Package | Interface and state owner | Direct workspace dependencies after the machine grammar migration |
 | --- | --- | --- |
-| shared-contracts | Versioned schemas, runtime validation, event and request types. Public Node, Workers and pure fleet entry points. No durable state. | None |
+| shared-contracts | Versioned schemas, runtime validation, event and request types. Public Node, Workers and pure fleet and runner-report entry points. No durable state. | None |
 | event-ledger | Trusted ledger client and Durable Object. Owns append, duplicate/conflict, history, digest verification and archive recovery. | shared-contracts |
 | github-sync | Translates repository mappings and source events. GitHub owns source records. | shared-contracts |
 | projections | Derives calendar, timeline, fleet state and alert plans from supplied evidence and time. | shared-contracts |
@@ -26,6 +26,14 @@ Baseline: `fbe8984`. Start at the [authority map](../map.md) and [glossary](../.
 
 4. Catalog optimistic concurrency. Five admin handlers now call one HTTP revision precondition parser. The existing JSON responder retains failure headers and bodies. Binding writes still require If-Match; lifecycle commands still use body revisions. Independent review checked validation precedence at every call site and ran all nine protocol tests.
 
+5. Runner report receipts. The host and catalog encoded the same seven fields for two independent SHA-256 calculations. Shared-contracts now owns the wire types and a pure report entry point supplies the stored JSON and digest. The host and server retain separate input validation, authorization and retry handling. A fixed historical-format vector uses reversed input order. Independent review confirmed identical stored bytes, public type exports, journal ordering and zero runtime imports.
+
+## Dependency and duplicate findings
+
+The package manifest graph has no cycle. Static relative TypeScript imports have two handler-to-renderer pairs with a type-only return edge: calendar filters and the fleet status view. These produce no runtime cycle. Retain the handler-owned response types unless a separate consumer needs a common contract. Moving both types into a new directory would add navigation without removing a runtime dependency.
+
+An exact-body scan also found four record readers across intake, GitHub and Buzz and a conditional archive write in both recovery workflows. The record readers have no package-level ownership today; making small packages depend on a new utility library for a three-line narrowing operation adds a dependency. The archive writes share R2 options; extract only if the archive format or object retention policy actually becomes shared. Differences in SHA-256 input encoding for webhook bytes, archive JSON and workload identity are intentional. Preserve those protocol boundaries.
+
 ## Optimization task pool
 
 | Area | Evidence and next action | Disposition |
@@ -40,3 +48,7 @@ Baseline: `fbe8984`. Start at the [authority map](../map.md) and [glossary](../.
 | Major design decisions | The Work Assignment Router still needs a spec. Catalog and ledger use different archive identities. Live qualification requires evidence on hosts. | Separate product and migration decisions. This branch does not activate them. |
 
 Pinned team context consulted: HANDOFF.md, STATUS.md and DECISIONS.md at the commit in agent-context.pin.json. Release and merge policy remain in AGENTS.md and ADR 012.
+
+## Verification receipt
+
+All five batches passed the full local check, including build, lint, typecheck, Node and workerd tests and the Wrangler ledger smoke. Test counts by batch were 793, 793, 794, 803 and 804. Independent source reviews covered each batch. The dedicated admin browser job remains outstanding. The pinned browser download failed in this environment, and a retry with system Chromium stopped before browser launch because Wrangler could not enumerate network interfaces. The repository also requires an independent online Verdict and reproduce check before merge.
