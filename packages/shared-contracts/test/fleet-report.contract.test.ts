@@ -1,7 +1,24 @@
 import { describe, expect, it } from "vitest";
 import { MAX_FLEET_REPORT_BYTES, validateFleetReport, type FleetReport } from "../src/index.js";
 import { validateFleetReport as workerValidateFleetReport } from "@zs-home/shared-contracts/workers";
-import { loadFixture } from "./fixture.js";
+import { MACHINE_ID, MACHINE_NAME } from "@zs-home/shared-contracts/fleet";
+import { join } from "node:path";
+import { readJson } from "../src/json.js";
+import { integrationContractsDir, loadFixture } from "./fixture.js";
+
+it("matches the public Fleet Report machine grammar in portable runtimes", () => {
+  const schema = readJson(join(integrationContractsDir(), "fleet-report.v1.schema.json"));
+  expect(schema).toMatchObject({
+    $defs: {
+      machine: {
+        properties: {
+          machineId: { pattern: MACHINE_ID.source },
+          name: { pattern: MACHINE_NAME.source },
+        },
+      },
+    },
+  });
+});
 
 function report(): FleetReport {
   return loadFixture("valid/fleet-report.json") as FleetReport;

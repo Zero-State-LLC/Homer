@@ -1,3 +1,4 @@
+import { MACHINE_ID } from "@zs-home/shared-contracts/fleet";
 import { DurableObject } from "cloudflare:workers";
 import type { FleetMachine, FleetReport } from "@zs-home/shared-contracts/workers";
 export const MAX_RUNNER_BYTES = 64 * 1024;
@@ -81,7 +82,7 @@ export function parseRunnerConfig(value: unknown): RunnerConfig {
     const m = object(value, monitored ? MACHINE_KEYS : RUNNER_KEYS);
     if (
       typeof m.id !== "string" ||
-      !/^[a-z0-9][a-z0-9-]{0,63}$/.test(m.id) ||
+      !MACHINE_ID.test(m.id) ||
       // Reserved: the Fleet Collector's own Alerts are `fleet:collector:*`.
       m.id === RESERVED_MACHINE_ID ||
       ids.has(m.id) ||
@@ -148,7 +149,6 @@ export interface FleetCollectorBinding {
   evidenceRef: string;
   enabled: boolean;
 }
-const FLEET_MACHINE_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export function parseFleetCollectorBinding(value: unknown): FleetCollectorBinding {
   const v = object(value, ["revision", "principalDigest", "machineIds", "evidenceRef", "enabled"]);
   const ids: unknown[] = Array.isArray(v.machineIds) ? (v.machineIds as unknown[]) : [];
@@ -159,7 +159,7 @@ export function parseFleetCollectorBinding(value: unknown): FleetCollectorBindin
     !/^[a-f0-9]{64}$/.test(v.principalDigest) ||
     !Array.isArray(v.machineIds) ||
     ids.length > 64 ||
-    ids.some((id) => typeof id !== "string" || !FLEET_MACHINE_ID.test(id)) ||
+    ids.some((id) => typeof id !== "string" || !MACHINE_ID.test(id)) ||
     new Set(ids).size !== ids.length ||
     typeof v.evidenceRef !== "string" ||
     !/^[A-Za-z0-9][A-Za-z0-9:/.#_-]{0,255}$/.test(v.evidenceRef) ||

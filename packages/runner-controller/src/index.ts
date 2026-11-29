@@ -1,3 +1,4 @@
+import { MACHINE_ID } from "@zs-home/shared-contracts/fleet";
 export interface Command {
   machineId: string;
   revision: number;
@@ -76,7 +77,7 @@ function command(value: unknown): value is Command {
     object(value) &&
     Object.keys(value).sort().join() === "desiredState,machineId,operationId,revision" &&
     typeof value.machineId === "string" &&
-    /^[a-z0-9][a-z0-9-]{0,63}$/.test(value.machineId) &&
+    MACHINE_ID.test(value.machineId) &&
     Number.isSafeInteger(value.revision) &&
     (value.revision as number) >= 1 &&
     value.operationId === `${value.machineId}:${value.revision as number}` &&
