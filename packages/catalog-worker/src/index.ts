@@ -25,6 +25,7 @@ import { MappingCatalogObject, MAX_CATALOG_BYTES } from "./store.js";
 import { BuzzChannelCatalogObject } from "./buzz-store.js";
 import { handleBuzzChannels, isBuzzChannelsPath } from "./buzz-channels.js";
 import {
+  isCrossOrigin,
   json,
   hasJsonContentType,
   invalidBodyResponse,
@@ -108,8 +109,8 @@ export async function handleRequest(
   } catch {
     return json({ error: "access_not_configured" }, 503);
   }
-  const origin = request.headers.get("Origin");
-  if (origin && origin !== url.origin) return json({ error: "cross_origin_denied" }, 403);
+  if (isCrossOrigin(request, url, "origin-only"))
+    return json({ error: "cross_origin_denied" }, 403);
   const token = request.headers.get("Cf-Access-Jwt-Assertion");
   if (!token || token.length > 16384) return json({ error: "unauthorized" }, 401);
   let principal: string;

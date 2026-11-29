@@ -7,6 +7,7 @@ import { parseBuzzChannelSnapshot, type BuzzChannelSnapshot } from "@zs-home/buz
 import { validateAccessConfig, verifyAccess, type AccessConfig } from "./access.js";
 import { MAX_BUZZ_CATALOG_BYTES, type BuzzChannelCatalogObject } from "./buzz-store.js";
 import {
+  isCrossOrigin,
   json,
   hasJsonContentType,
   invalidBodyResponse,
@@ -82,8 +83,8 @@ export async function handleBuzzChannels(
   } catch {
     return json({ error: "access_not_configured" }, 503);
   }
-  const origin = request.headers.get("Origin");
-  if (origin && origin !== url.origin) return json({ error: "cross_origin_denied" }, 403);
+  if (isCrossOrigin(request, url, "origin-only"))
+    return json({ error: "cross_origin_denied" }, 403);
   const token = request.headers.get("Cf-Access-Jwt-Assertion");
   if (!token || token.length > 16384) return json({ error: "unauthorized" }, 401);
   let principal: string;

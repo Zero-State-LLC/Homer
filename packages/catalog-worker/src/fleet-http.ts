@@ -1,6 +1,7 @@
 import type { JWTVerifyGetKey } from "jose";
 import { validateAccessConfig, verifyAccessIdentity } from "./access.js";
 import {
+  isCrossOrigin,
   json,
   hasJsonContentType,
   invalidBodyResponse,
@@ -32,8 +33,7 @@ export async function handleFleetRequest(
   } catch {
     return json({ error: "access_not_configured" }, 503);
   }
-  const origin = request.headers.get("Origin");
-  if ((origin && origin !== url.origin) || request.headers.get("Sec-Fetch-Site") === "cross-site")
+  if (isCrossOrigin(request, url, "origin-and-fetch-site"))
     return json({ error: "cross_origin_denied" }, 403);
   const token = request.headers.get("Cf-Access-Jwt-Assertion");
   if (!token || token.length > 16384) return json({ error: "unauthorized" }, 401);

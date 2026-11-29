@@ -66,3 +66,16 @@ export function invalidBodyResponse(error: unknown, fallback: string): Response 
     ? json({ error: "body_too_large" }, 413)
     : json({ error: fallback }, 400);
 }
+
+/** Some established routes also reject cross-site browser fetch metadata. */
+export function isCrossOrigin(
+  request: Request,
+  url: URL,
+  policy: "origin-only" | "origin-and-fetch-site",
+): boolean {
+  const origin = request.headers.get("Origin");
+  return (
+    Boolean(origin && origin !== url.origin) ||
+    (policy === "origin-and-fetch-site" && request.headers.get("Sec-Fetch-Site") === "cross-site")
+  );
+}

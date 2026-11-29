@@ -30,6 +30,8 @@ Baseline: `fbe8984`. Start at the [authority map](../map.md) and [glossary](../.
 
 6. Bounded JSON handling. Catalog and intake share the existing HTTP module for media type recognition, strict UTF-8 JSON decoding, byte limits and route-specific body error responses. The webhook authenticates original bytes before decoding. Directory responses retain their separate media check. Independent review passed. The full local check passed with 806 tests.
 
+7. Origin handling. Seven catalog and intake checks now use the existing HTTP module. Each caller names its established policy. Human catalog and Buzz routes retain Origin-only handling, while runner and fleet protocol routes also evaluate cross-site fetch metadata. Seven matrix cases cover the distinction. Independent review and the full check passed with 813 tests.
+
 ## Dependency and duplicate findings
 
 The package manifest graph has no cycle. Static relative TypeScript imports have two handler-to-renderer pairs with a type-only return edge: calendar filters and the fleet status view. These produce no runtime cycle. Retain the handler-owned response types unless a separate consumer needs a common contract. Moving both types into a new directory would add navigation without removing a runtime dependency.
