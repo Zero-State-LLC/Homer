@@ -22,6 +22,8 @@ Baseline: `fbe8984`. Start at the [authority map](../map.md) and [glossary](../.
 1. Machine identity and display grammar. Catalog URL parsing, runner configuration, Collector enrollment, portable command validation and fleet alert display had repeated syntax. Use the existing fleet contract constants through a pure package export. Preserve wire schemas, DTO shapes, URL cardinality, reserved IDs and operation-specific checks. Added a schema parity test. Independent source review found no blocking issue. Baseline: 792 tests. After migration: 793 tests, the full check and local Wrangler smoke passed.
 2. Package dependency hygiene. The catalog imported shared-contracts through an undeclared dependency provided by npm workspace hoisting. The first change declares that dependency. The lint step now checks production TypeScript imports and rejects undeclared workspace dependencies, relative cross-package imports and manifest cycles. Tested with rejected synthetic graphs and a passing control. CI already runs this lint step. Independent review identified unscoped package subpaths and triple-slash references; both are covered by the final scanner.
 
+3. HTML rendering. Compared production TypeScript function bodies across workspaces. The calendar, fleet status and admin renderers maintained byte-identical HTML encoders. All three now call the catalog's HTML encoder. Its direct test covers text, quoted attributes, already encoded input and Unicode. Buzz channel HTML intentionally retains numeric entity spelling, which its existing response test requires. Browser DOM textContent and URL scheme validation have different responsibilities. Independent review passed.
+
 ## Optimization task pool
 
 | Area | Evidence and next action | Disposition |
