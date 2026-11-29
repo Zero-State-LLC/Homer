@@ -1,7 +1,13 @@
 import type { JWTVerifyGetKey } from "jose";
 import { validateAccessConfig, verifyAccessIdentity } from "./access.js";
 import type { RunnerEnv } from "./runner-http.js";
-import { json, readBytes, expectedRevision } from "./http.js";
+import {
+  json,
+  hasJsonContentType,
+  invalidBodyResponse,
+  readJsonBody,
+  expectedRevision,
+} from "./http.js";
 import { machineIdFrom } from "./machine.js";
 import { parseControllerBinding, parseLifecycleRequest } from "./runner-store.js";
 
@@ -77,19 +83,12 @@ export async function handleEnrollmentRequest(
     }
     const expected = binding ? expectedRevision(request) : 0;
     if (typeof expected !== "number") return expected;
-    if (
-      request.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() !==
-      "application/json"
-    )
-      return json({ error: "unsupported_media_type" }, 415);
+    if (!hasJsonContentType(request)) return json({ error: "unsupported_media_type" }, 415);
     let input: unknown;
     try {
-      input = JSON.parse(
-        new TextDecoder("utf-8", { fatal: true }).decode(await readBytes(request, 4096)),
-      );
+      input = await readJsonBody(request, 4096);
     } catch (error) {
-      const large = error instanceof Error && error.message === "body_too_large";
-      return json({ error: large ? "body_too_large" : "invalid_payload" }, large ? 413 : 400);
+      return invalidBodyResponse(error, "invalid_payload");
     }
     if (lifecycle) {
       const result = await store.transitionLifecycle(

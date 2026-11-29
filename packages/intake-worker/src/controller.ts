@@ -1,7 +1,12 @@
 import type { JWTVerifyGetKey } from "jose";
 import type { RunnerFleetObject } from "@zs-home/catalog-worker";
 import { validAccessIssuer, verifyWorkloadIdentity } from "@zs-home/catalog-worker/access";
-import { json, readBytes } from "@zs-home/catalog-worker/http";
+import {
+  json,
+  hasJsonContentType,
+  invalidBodyResponse,
+  readJsonBody,
+} from "@zs-home/catalog-worker/http";
 import { machineIdFrom } from "@zs-home/catalog-worker/machine";
 
 /**
@@ -57,19 +62,12 @@ export async function handleControllerRequest(
       const command = await store.controllerPoll(machineId, principal);
       return command ? json(command) : json({ error: "forbidden" }, 403);
     }
-    if (
-      request.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() !==
-      "application/json"
-    )
-      return json({ error: "unsupported_media_type" }, 415);
+    if (!hasJsonContentType(request)) return json({ error: "unsupported_media_type" }, 415);
     let input: unknown;
     try {
-      input = JSON.parse(
-        new TextDecoder("utf-8", { fatal: true }).decode(await readBytes(request, 4096)),
-      );
+      input = await readJsonBody(request, 4096);
     } catch (error) {
-      const large = error instanceof Error && error.message === "body_too_large";
-      return json({ error: large ? "body_too_large" : "invalid_payload" }, large ? 413 : 400);
+      return invalidBodyResponse(error, "invalid_payload");
     }
     const result = await store.controllerReport(machineId, principal, input);
     return typeof result === "string"

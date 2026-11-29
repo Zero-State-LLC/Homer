@@ -1,7 +1,12 @@
 import type { JWTVerifyGetKey } from "jose";
 import type { RunnerFleetObject } from "@zs-home/catalog-worker";
 import { validAccessIssuer, verifyWorkloadIdentity } from "@zs-home/catalog-worker/access";
-import { json, readBytes } from "@zs-home/catalog-worker/http";
+import {
+  json,
+  hasJsonContentType,
+  invalidBodyResponse,
+  readJsonBody,
+} from "@zs-home/catalog-worker/http";
 import { openEventLedger } from "@zs-home/event-ledger";
 import type { EventLedgerObject } from "@zs-home/event-ledger/worker";
 import { MAX_FLEET_REPORT_BYTES, validateFleetReport } from "@zs-home/shared-contracts/workers";
@@ -61,20 +66,12 @@ export async function handleFleetReport(
   if ([...url.searchParams.keys()].length > 0) return json({ error: "invalid_query" }, 400);
   if (!env.RUNNER_FLEET || !env.EVENT_LEDGER)
     return json({ error: "fleet_intake_unavailable" }, 503);
-  if (
-    request.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() !== "application/json"
-  )
-    return json({ error: "unsupported_media_type" }, 415);
+  if (!hasJsonContentType(request)) return json({ error: "unsupported_media_type" }, 415);
   let input: unknown;
   try {
-    input = JSON.parse(
-      new TextDecoder("utf-8", { fatal: true }).decode(
-        await readBytes(request, MAX_FLEET_REPORT_BYTES),
-      ),
-    );
+    input = await readJsonBody(request, MAX_FLEET_REPORT_BYTES);
   } catch (error) {
-    const large = error instanceof Error && error.message === "body_too_large";
-    return json({ error: large ? "body_too_large" : "invalid_report" }, large ? 413 : 400);
+    return invalidBodyResponse(error, "invalid_report");
   }
   // A report that does not validate is refused whole: nothing is appended or stored.
   const checked = validateFleetReport(input);

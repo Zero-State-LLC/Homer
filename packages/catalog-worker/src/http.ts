@@ -46,3 +46,23 @@ export async function readBytes(request: Request, limit: number): Promise<Uint8A
   }
   return bytes;
 }
+
+export function hasJsonContentType(request: Request): boolean {
+  return (
+    request.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() === "application/json"
+  );
+}
+
+export function decodeJsonBytes(bytes: Uint8Array): unknown {
+  return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown;
+}
+
+export async function readJsonBody(request: Request, limit: number): Promise<unknown> {
+  return decodeJsonBytes(await readBytes(request, limit));
+}
+
+export function invalidBodyResponse(error: unknown, fallback: string): Response {
+  return error instanceof Error && error.message === "body_too_large"
+    ? json({ error: "body_too_large" }, 413)
+    : json({ error: fallback }, 400);
+}

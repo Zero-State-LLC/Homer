@@ -28,6 +28,8 @@ Baseline: `fbe8984`. Start at the [authority map](../map.md) and [glossary](../.
 
 5. Runner report receipts. The host and catalog encoded the same seven fields for two independent SHA-256 calculations. Shared-contracts now owns the wire types and a pure report entry point supplies the stored JSON and digest. The host and server retain separate input validation, authorization and retry handling. A fixed historical-format vector uses reversed input order. Independent review confirmed identical stored bytes, public type exports, journal ordering and zero runtime imports.
 
+6. Bounded JSON handling. Catalog and intake share the existing HTTP module for media type recognition, strict UTF-8 JSON decoding, byte limits and route-specific body error responses. The webhook authenticates original bytes before decoding. Directory responses retain their separate media check. Independent review passed. The full local check passed with 806 tests.
+
 ## Dependency and duplicate findings
 
 The package manifest graph has no cycle. Static relative TypeScript imports have two handler-to-renderer pairs with a type-only return edge: calendar filters and the fleet status view. These produce no runtime cycle. Retain the handler-owned response types unless a separate consumer needs a common contract. Moving both types into a new directory would add navigation without removing a runtime dependency.

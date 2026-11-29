@@ -1,6 +1,12 @@
 import type { JWTVerifyGetKey } from "jose";
 import { verifyAccess, validateAccessConfig, type AccessConfig } from "./access.js";
-import { json, readBytes, expectedRevision } from "./http.js";
+import {
+  json,
+  hasJsonContentType,
+  invalidBodyResponse,
+  readJsonBody,
+  expectedRevision,
+} from "./http.js";
 import { RunnerFleetObject, parseRunnerConfig, MAX_RUNNER_BYTES } from "./runner-store.js";
 import { runnerAsset } from "./runner-ui.js";
 import { machineAsset, machinePaths } from "./machine-ui.js";
@@ -54,23 +60,13 @@ export async function handleRunnerRequest(
   }
   const expected = expectedRevision(request);
   if (typeof expected !== "number") return expected;
-  if (
-    request.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() !== "application/json"
-  )
-    return json({ error: "unsupported_media_type" }, 415);
+  if (!hasJsonContentType(request)) return json({ error: "unsupported_media_type" }, 415);
   let config;
   try {
-    config = parseRunnerConfig(
-      JSON.parse(
-        new TextDecoder("utf-8", { fatal: true }).decode(
-          await readBytes(request, MAX_RUNNER_BYTES),
-        ),
-      ),
-    );
+    config = parseRunnerConfig(await readJsonBody(request, MAX_RUNNER_BYTES));
     if (config.revision !== expected + 1) return json({ error: "invalid_next_revision" }, 400);
   } catch (error) {
-    const large = error instanceof Error && error.message === "body_too_large";
-    return json({ error: large ? "body_too_large" : "invalid_config" }, large ? 413 : 400);
+    return invalidBodyResponse(error, "invalid_config");
   }
   try {
     const result = await store.replace(expected, config, principal);

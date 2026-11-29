@@ -6,7 +6,13 @@ import type { JWTVerifyGetKey } from "jose";
 import { parseBuzzChannelSnapshot, type BuzzChannelSnapshot } from "@zs-home/buzz-collector";
 import { validateAccessConfig, verifyAccess, type AccessConfig } from "./access.js";
 import { MAX_BUZZ_CATALOG_BYTES, type BuzzChannelCatalogObject } from "./buzz-store.js";
-import { json, readBytes, expectedRevision } from "./http.js";
+import {
+  json,
+  hasJsonContentType,
+  invalidBodyResponse,
+  readJsonBody,
+  expectedRevision,
+} from "./http.js";
 
 export const BUZZ_CHANNELS_PATH = "/v1/admin/buzz/channels";
 export const BUZZ_CHANNELS_VIEW_PATH = "/v1/admin/buzz/channels/view";
@@ -100,22 +106,12 @@ export async function handleBuzzChannels(
 
   const expected = expectedRevision(request);
   if (typeof expected !== "number") return expected;
-  if (
-    request.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() !== "application/json"
-  )
-    return json({ error: "unsupported_media_type" }, 415);
+  if (!hasJsonContentType(request)) return json({ error: "unsupported_media_type" }, 415);
   let snapshot: BuzzChannelSnapshot;
   try {
-    snapshot = parseBuzzChannelSnapshot(
-      JSON.parse(
-        new TextDecoder("utf-8", { fatal: true }).decode(
-          await readBytes(request, MAX_BUZZ_CATALOG_BYTES),
-        ),
-      ),
-    );
+    snapshot = parseBuzzChannelSnapshot(await readJsonBody(request, MAX_BUZZ_CATALOG_BYTES));
   } catch (error) {
-    const tooLarge = error instanceof Error && error.message === "body_too_large";
-    return json({ error: tooLarge ? "body_too_large" : "invalid_snapshot" }, tooLarge ? 413 : 400);
+    return invalidBodyResponse(error, "invalid_snapshot");
   }
   if (snapshot.revision !== expected + 1) return json({ error: "invalid_next_revision" }, 400);
   try {

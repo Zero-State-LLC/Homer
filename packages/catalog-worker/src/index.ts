@@ -24,7 +24,13 @@ import { verifyAccessIdentity, validateAccessConfig, type AccessConfig } from ".
 import { MappingCatalogObject, MAX_CATALOG_BYTES } from "./store.js";
 import { BuzzChannelCatalogObject } from "./buzz-store.js";
 import { handleBuzzChannels, isBuzzChannelsPath } from "./buzz-channels.js";
-import { json, readBytes, expectedRevision } from "./http.js";
+import {
+  json,
+  hasJsonContentType,
+  invalidBodyResponse,
+  readJsonBody,
+  expectedRevision,
+} from "./http.js";
 import { workerVersion } from "@zs-home/shared-contracts/workers";
 import { editorPaths, editorResponse } from "./editor.js";
 import { adminPaths, adminAsset, overviewResponse } from "./admin.js";
@@ -151,30 +157,13 @@ export async function handleRequest(
   }
   const expected = expectedRevision(request);
   if (typeof expected !== "number") return expected;
-  if (
-    request.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() !== "application/json"
-  )
-    return json({ error: "unsupported_media_type" }, 415);
+  if (!hasJsonContentType(request)) return json({ error: "unsupported_media_type" }, 415);
   let snapshot;
   try {
-    snapshot = parseMappingSnapshot(
-      JSON.parse(
-        new TextDecoder("utf-8", { fatal: true }).decode(
-          await readBytes(request, MAX_CATALOG_BYTES),
-        ),
-      ),
-    );
+    snapshot = parseMappingSnapshot(await readJsonBody(request, MAX_CATALOG_BYTES));
     if (snapshot.revision !== expected + 1) return json({ error: "invalid_next_revision" }, 400);
   } catch (error) {
-    return json(
-      {
-        error:
-          error instanceof Error && error.message === "body_too_large"
-            ? "body_too_large"
-            : "invalid_snapshot",
-      },
-      error instanceof Error && error.message === "body_too_large" ? 413 : 400,
-    );
+    return invalidBodyResponse(error, "invalid_snapshot");
   }
   try {
     if (!(await store.replace(expected, snapshot, principal)))

@@ -1,5 +1,11 @@
 import type { MappingCatalogObject } from "@zs-home/catalog-worker";
-import { json, readBytes } from "@zs-home/catalog-worker/http";
+import {
+  json,
+  hasJsonContentType,
+  invalidBodyResponse,
+  readBytes,
+  decodeJsonBytes,
+} from "@zs-home/catalog-worker/http";
 import {
   mapMergedPullRequest,
   mapWorkflowJobWebhook,
@@ -131,18 +137,13 @@ export async function handleGitHubWebhook(request: Request, env: WebhookEnv): Pr
   const signature = request.headers.get("X-Hub-Signature-256");
   if (!signature || !/^sha256=[a-f0-9]{64}$/.test(signature))
     return json({ error: "unauthorized" }, 401);
-  if (
-    request.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() !==
-      "application/json" ||
-    request.headers.has("Content-Encoding")
-  )
+  if (!hasJsonContentType(request) || request.headers.has("Content-Encoding"))
     return json({ error: "unsupported_media_type" }, 415);
   let bytes: Uint8Array<ArrayBuffer>;
   try {
     bytes = await readBytes(request, MAX_WEBHOOK_BYTES);
   } catch (error) {
-    const large = error instanceof Error && error.message === "body_too_large";
-    return json({ error: large ? "body_too_large" : "invalid_body" }, large ? 413 : 400);
+    return invalidBodyResponse(error, "invalid_body");
   }
   try {
     if (!(await verifyGitHubSignature(bytes, signature, env.GITHUB_WEBHOOK_SECRET)))
@@ -152,7 +153,7 @@ export async function handleGitHubWebhook(request: Request, env: WebhookEnv): Pr
   }
   let payload: Record<string, unknown> | undefined;
   try {
-    payload = record(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
+    payload = record(decodeJsonBytes(bytes));
   } catch {
     return json({ error: "invalid_json" }, 400);
   }
