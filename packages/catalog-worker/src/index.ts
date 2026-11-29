@@ -24,7 +24,7 @@ import { verifyAccessIdentity, validateAccessConfig, type AccessConfig } from ".
 import { MappingCatalogObject, MAX_CATALOG_BYTES } from "./store.js";
 import { BuzzChannelCatalogObject } from "./buzz-store.js";
 import { handleBuzzChannels, isBuzzChannelsPath } from "./buzz-channels.js";
-import { json, readBytes } from "./http.js";
+import { json, readBytes, expectedRevision } from "./http.js";
 import { workerVersion } from "@zs-home/shared-contracts/workers";
 import { editorPaths, editorResponse } from "./editor.js";
 import { adminPaths, adminAsset, overviewResponse } from "./admin.js";
@@ -149,11 +149,8 @@ export async function handleRequest(
       return json({ error: "catalog_unavailable" }, 503);
     }
   }
-  const match = request.headers.get("If-Match");
-  if (!match) return json({ error: "precondition_required" }, 428);
-  if (!/^"(0|[1-9][0-9]*)"$/.test(match)) return json({ error: "invalid_precondition" }, 400);
-  const expected = Number(match.slice(1, -1));
-  if (!Number.isSafeInteger(expected)) return json({ error: "invalid_precondition" }, 400);
+  const expected = expectedRevision(request);
+  if (typeof expected !== "number") return expected;
   if (
     request.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() !== "application/json"
   )

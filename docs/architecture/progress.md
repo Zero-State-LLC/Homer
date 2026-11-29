@@ -24,6 +24,8 @@ Baseline: `fbe8984`. Start at the [authority map](../map.md) and [glossary](../.
 
 3. HTML rendering. Compared production TypeScript function bodies across workspaces. The calendar, fleet status and admin renderers maintained byte-identical HTML encoders. All three now call the catalog's HTML encoder. Its direct test covers text, quoted attributes, already encoded input and Unicode. Buzz channel HTML intentionally retains numeric entity spelling, which its existing response test requires. Browser DOM textContent and URL scheme validation have different responsibilities. Independent review passed.
 
+4. Catalog optimistic concurrency. Five admin handlers now call one HTTP revision precondition parser. The existing JSON responder retains failure headers and bodies. Binding writes still require If-Match; lifecycle commands still use body revisions. Independent review checked validation precedence at every call site and ran all nine protocol tests.
+
 ## Optimization task pool
 
 | Area | Evidence and next action | Disposition |

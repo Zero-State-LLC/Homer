@@ -7,6 +7,18 @@ export const json = (data: unknown, status = 200, revision?: number) =>
       ...(revision !== undefined ? { ETag: `"${revision}"` } : {}),
     },
   });
+
+/** The revision a catalog writer read, or the protocol response that refuses the write. */
+export function expectedRevision(request: Request): number | Response {
+  const match = request.headers.get("If-Match");
+  if (!match) return json({ error: "precondition_required" }, 428);
+  if (/^"(0|[1-9][0-9]*)"$/.test(match)) {
+    const revision = Number(match.slice(1, -1));
+    if (Number.isSafeInteger(revision)) return revision;
+  }
+  return json({ error: "invalid_precondition" }, 400);
+}
+
 export async function readBytes(request: Request, limit: number): Promise<Uint8Array<ArrayBuffer>> {
   const reader = request.body?.getReader();
   if (!reader) throw new Error("invalid_json");

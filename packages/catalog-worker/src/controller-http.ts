@@ -1,7 +1,7 @@
 import type { JWTVerifyGetKey } from "jose";
 import { validateAccessConfig, verifyAccessIdentity } from "./access.js";
 import type { RunnerEnv } from "./runner-http.js";
-import { json, readBytes } from "./http.js";
+import { json, readBytes, expectedRevision } from "./http.js";
 import { machineIdFrom } from "./machine.js";
 import { parseControllerBinding, parseLifecycleRequest } from "./runner-store.js";
 
@@ -75,14 +75,8 @@ export async function handleEnrollmentRequest(
       }
       return json(await store.controllerObservation(machineId, budget));
     }
-    let expected = 0;
-    if (binding) {
-      const match = request.headers.get("If-Match");
-      if (!match) return json({ error: "precondition_required" }, 428);
-      if (!/^"(0|[1-9][0-9]*)"$/.test(match) || !Number.isSafeInteger(Number(match.slice(1, -1))))
-        return json({ error: "invalid_precondition" }, 400);
-      expected = Number(match.slice(1, -1));
-    }
+    const expected = binding ? expectedRevision(request) : 0;
+    if (typeof expected !== "number") return expected;
     if (
       request.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() !==
       "application/json"

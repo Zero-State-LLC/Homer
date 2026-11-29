@@ -6,7 +6,7 @@ import type { JWTVerifyGetKey } from "jose";
 import { parseBuzzChannelSnapshot, type BuzzChannelSnapshot } from "@zs-home/buzz-collector";
 import { validateAccessConfig, verifyAccess, type AccessConfig } from "./access.js";
 import { MAX_BUZZ_CATALOG_BYTES, type BuzzChannelCatalogObject } from "./buzz-store.js";
-import { json, readBytes } from "./http.js";
+import { json, readBytes, expectedRevision } from "./http.js";
 
 export const BUZZ_CHANNELS_PATH = "/v1/admin/buzz/channels";
 export const BUZZ_CHANNELS_VIEW_PATH = "/v1/admin/buzz/channels/view";
@@ -98,11 +98,8 @@ export async function handleBuzzChannels(
     }
   }
 
-  const match = request.headers.get("If-Match");
-  if (!match) return json({ error: "precondition_required" }, 428);
-  if (!/^"(0|[1-9][0-9]*)"$/.test(match)) return json({ error: "invalid_precondition" }, 400);
-  const expected = Number(match.slice(1, -1));
-  if (!Number.isSafeInteger(expected)) return json({ error: "invalid_precondition" }, 400);
+  const expected = expectedRevision(request);
+  if (typeof expected !== "number") return expected;
   if (
     request.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() !== "application/json"
   )
