@@ -9,7 +9,7 @@ import {
   expectedRevision,
 } from "./http.js";
 import type { RunnerEnv } from "./runner-http.js";
-import { parseFleetCollectorBinding } from "./runner-store.js";
+import { parseFleetCollectorBinding } from "./runner-protocol.js";
 
 /**
  * The admin side of fleet intake (fleet monitoring spec, "Intake"): an admin

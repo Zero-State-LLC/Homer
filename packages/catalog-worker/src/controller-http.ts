@@ -10,7 +10,7 @@ import {
   expectedRevision,
 } from "./http.js";
 import { machineIdFrom } from "./machine.js";
-import { parseControllerBinding, parseLifecycleRequest } from "./runner-store.js";
+import { parseControllerBinding, parseLifecycleRequest } from "./runner-protocol.js";
 
 /**
  * The admin side of the runner controller protocol: enrollment, observations

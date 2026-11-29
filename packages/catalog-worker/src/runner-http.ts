@@ -8,7 +8,8 @@ import {
   readJsonBody,
   expectedRevision,
 } from "./http.js";
-import { RunnerFleetObject, parseRunnerConfig, MAX_RUNNER_BYTES } from "./runner-store.js";
+import type { RunnerFleetObject } from "./runner-store.js";
+import { parseRunnerConfig, MAX_RUNNER_BYTES } from "./runner-protocol.js";
 import { runnerAsset } from "./runner-ui.js";
 import { machineAsset, machinePaths } from "./machine-ui.js";
 export interface RunnerBindings {

@@ -32,6 +32,8 @@ Baseline: `fbe8984`. Start at the [authority map](../map.md) and [glossary](../.
 
 7. Origin handling. Seven catalog and intake checks now use the existing HTTP module. Each caller names its established policy. Human catalog and Buzz routes retain Origin-only handling, while runner and fleet protocol routes also evaluate cross-site fetch metadata. Seven matrix cases cover the distinction. Independent review and the full check passed with 813 tests.
 
+8. Runner protocol boundary. The catalog-local runner-protocol module now owns parsing for v1/v2 configurations, bindings, reports and lifecycle requests. Three HTTP handlers and the store import those rules directly. The complete Durable Object class body is byte-identical to the prior revision. Independent review compared the moved definitions, checked package exports and ran the plain Node compatibility test. See [ADR 016](../../specs/adr/016-runner-protocol-validation.md).
+
 ## Dependency and duplicate findings
 
 The package manifest graph has no cycle. Static relative TypeScript imports have two handler-to-renderer pairs with a type-only return edge: calendar filters and the fleet status view. These produce no runtime cycle. Retain the handler-owned response types unless a separate consumer needs a common contract. Moving both types into a new directory would add navigation without removing a runtime dependency.
@@ -56,3 +58,5 @@ Pinned team context consulted: HANDOFF.md, STATUS.md and DECISIONS.md at the com
 ## Verification receipt
 
 All five batches passed the full local check, including build, lint, typecheck, Node and workerd tests and the Wrangler ledger smoke. Test counts by batch were 793, 793, 794, 803 and 804. Independent source reviews covered each batch. The dedicated admin browser job remains outstanding. The pinned browser download failed in this environment, and a retry with system Chromium stopped before browser launch because Wrangler could not enumerate network interfaces. The repository also requires an independent online Verdict and reproduce check before merge.
+
+The next three batches passed the full local check at 806, 813 and 814 tests. A temporary browser-fixture diagnostic using loopback ports reached Worker readiness; the installed Chromium launcher points to an absent binary. The pinned Playwright browser download returned HTTP 403. Browser qualification and the external review gates remain open.
