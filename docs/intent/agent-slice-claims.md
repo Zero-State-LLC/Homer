@@ -1,6 +1,6 @@
 # Intent — Agent Slice claims
 
-Author: Codex for Danny (scrimshawlife-ctrl)
+Author: Zer0StateFry
 Date: 2026-11-30
 Status: draft for human review.
 Product: Homer (`Zero-State-LLC/Homer`)
@@ -53,24 +53,33 @@ Observable done (a stranger can check this without reading the chat):
 - Two eligible hosts racing for the same Agent Slice produce one Slice Grant.
   The other receives a refusal with a stable reason code. Run now is refused
   while a run is in flight, and a scheduled request cannot create a second
-  run in flight.
+  run in flight. Two local invocations on the same host — even with distinct
+  caller inputs or after a service restart — remain mutually excluded by the
+  trusted runner while a prior Harness can still act.
 - A host that loses its claim acknowledgement can recover the original grant
   while it is current. A grant retry cannot extend expiry or create another
   revision. An identical terminal-result retry from the holder of the grant
   revision under which the submission was accepted, with a current workload
-  binding, returns the identical original receipt, including after an intake
-  restart (a later binding revocation terminates replay eligibility too).
-  Changed content under the same submission id conflicts.
+  binding, returns the identical original receipt within a bounded exact-replay
+  window, including after an intake restart (a later binding revocation
+  terminates replay eligibility too); after that window, Homer retains terminal
+  refusal evidence preventing re-execution. Changed content under the same
+  submission id conflicts.
 - Expiry, revocation or reassignment fences off the former grant revision.
   The former holder cannot start publication or submit a new terminal result.
   If publication may already have started and the result is uncertain, Homer
   shows the outcome as unknown and blocks another grant until an operator
   reconciles it.
-- A lost acknowledgement, publisher restart or intake restart cannot yield a
-  second pull request for the same Agent Slice. If reconciliation finds the
-  run's pull request, the operator can close the Agent Slice as published.
-  Reclaim requires evidence that the prior attempt can produce no further
-  publication and that no pull request was opened.
+- Before any external GitHub publication call, the trusted publisher must
+  durably reserve the exclusive, one-time publication right for the Agent
+  Slice. Two racing publishers, a lost acknowledgement after pull request
+  creation, a publisher or intake restart, or a delayed first publisher after
+  an empty lookup cannot yield a second pull request for the same Agent Slice.
+  If reconciliation finds the run's pull request, the operator can close the
+  Agent Slice as published. An empty lookup alone cannot release a reservation
+  while a prior publisher can still act; reclaim requires evidence that the
+  prior attempt can produce no further publication and that no pull request
+  was opened.
 - The receipt names the Agent Slice, the opaque host identifier, Curator
   Profile revision, Assignment when present, grant revision, expiry and
   outcome. The operator can distinguish a held grant, a terminal result and
@@ -106,7 +115,7 @@ Product-true locks (do not reopen in implement):
 | --- | --- | --- |
 | `FLEET_COLLECTOR_AUD` | Fleet Collector bound to an explicit set of configured Machines | Read-only monitoring at the Machines and outbound Fleet Reports for those Machines. Intake supplies no desired state. |
 | `RUNNER_CONTROLLER_AUD` | Runner controller bound to one runner Machine | Poll that Machine's Runner desired mode (`enabled` or `maintenance`) and report what the host observes for the current operation. |
-| `AGENT_SLICE_AUD` (proposed) | Curator workload bound to one explicitly enrolled host | Pull and claim an eligible named Agent Slice for that host, check the current grant revision before publication, and submit the terminal result under its current Slice Grant. |
+| `AGENT_SLICE_AUD` (proposed) | Curator workload bound to one explicitly enrolled host | Pull and claim an eligible named Agent Slice for that host, durably reserve the exclusive publication right under its current Slice Grant before any external GitHub call, and submit the terminal result under its current Slice Grant. |
 
 - **Separate authority.** Each audience has its own Access application,
   workload principal, credential and admin-reviewed binding. No service token,
@@ -133,11 +142,24 @@ Product-true locks (do not reopen in implement):
   Requests and responses use bounded fields for that slice and its grant.
   They carry no arbitrary command, script, path or argument. The workload
   credential stays with the trusted runner, outside the Harness.
-- **One run in flight.** Grant issuance and result acceptance check current
-  binding and grant state atomically. Publication also requires authorization
-  under the current grant revision at the trusted publisher. Expiry by itself
+- **One run in flight.** Claim requires the current active, qualified Curator
+  Profile and current host enrollment: a queued slice for a superseded profile
+  cannot acquire a grant, an ordinary profile switch takes effect on the next
+  run, and security or enrollment revocation fences an active grant before
+  publication. Grant issuance, pre-publication reservation and result
+  acceptance check current binding and grant state atomically. Publication
+  requires a durable, exclusive reservation under the current grant revision at
+  the trusted publisher before any external GitHub call. Expiry by itself
   cannot make a slice available again. Missing, stale or contradictory
   evidence leaves the outcome unknown and blocks another grant.
+- **Continuity and verification.** Authority comes only from Homer's durable
+  grant state; conversational memory or local state confers none. The run
+  receipt records what is known about context continuity separately from
+  session timeout. Before reserving publication — including after restart,
+  resumption, context compaction, timeout or uncertain continuity — the trusted
+  runner verifies current grant and input revisions from durable Homer evidence
+  and records the references checked; if authority or a prior publication
+  attempt cannot be resolved, publication and reclaim remain blocked.
 - **Authority.** Homer is the Authority for the Agent Slice, Slice Grant and
   receipt. The router records an Assignment under
   [ADR 007](../../specs/adr/007-work-assignment-router-trust.md#decision).
@@ -163,8 +185,8 @@ Non-goals:
   Work Packet.
 - Adding or changing routing policy, Curator Profile selection, run scheduling,
   input gathering or the Curator page. The publication work in scope is the
-  grant check and recovery evidence required to preserve one pull request per
-  Agent Slice.
+  durable publication reservation and recovery evidence required to preserve
+  one pull request per Agent Slice.
 - Supporting concurrent Curator Runs, other kinds of Agent Slice or live
   enrollment and deployment as part of this intent.
 
@@ -178,10 +200,10 @@ For `/grill-with-docs`. Defaults are proposed for review.
 | Where do claim, result, enrollment and recovery live? | Machine claim and result on `homer-intake`, human enrollment and recovery on `homer-catalog`, with ADR 013's one-way Worker bindings. | A dedicated Worker with its own ADR. |
 | How long does a grant last, and can it be renewed? | One fixed expiry from reviewed configuration and no renewal in v1. A run past expiry cannot start publication or submit a new result. | A Curator Profile-specific expiry or a bounded renewal protocol. |
 | Who can reclaim after expiry or revocation? | An operator reconciles the prior attempt before reclaim. Expiry alone never grants again (deliberate safety-over-liveness trade-off; every expiry requires human action even if the host never started). | Allow automatic release only when durable evidence proves no publication-intent record and no branch exist. |
-| What evidence fences publication and resolves a lost acknowledgement? | Check the grant revision at the trusted publisher and reuse one fixed branch per Agent Slice across grants (closing the check-to-PR revocation race via GitHub's single open PR per head/base pair). Reconcile against that branch and GitHub pull request evidence; keep the outcome unknown while any remote effect is uncertain. | Persist a durable publication-intent record before the external GitHub call and reconcile from both the record and GitHub state. |
+| How should branch and pull request evidence reconcile an unacknowledged durable publication reservation? | Pair the mandatory durable pre-publication reservation with one fixed branch per Agent Slice across grants, reconcile against both the reservation record and GitHub branch/PR state, and keep the outcome unknown while any remote effect is uncertain. | Allow per-grant branch names and reconcile solely from the durable reservation record plus GitHub PR search. |
 | How does `curator.run_completed` behave when the outcome is unknown? | Defer emitting `curator.run_completed` until operator reconciliation resolves the outcome to a terminal state. | Emit `curator.run_completed` immediately with `outcome=unknown` and emit a Correction or follow-up Activity Event after reconciliation. |
-| What authorizes host selection in v1? | The reviewed active Curator Profile names the host, its Qualification is current, and the host has its own Curator enrollment. Record an Assignment when one exists. | Require an Assignment for every grant from v1. |
-| Where is grant history recorded? | Keep a durable grant and terminal receipt. Continue emitting the existing `curator.run_completed` Activity Event for the run. | Add a separate Activity Event for grant lifecycle changes, with a versioned contract and updated fixtures. |
+| What authorizes host selection, revocation fencing and dead-slice disposition in v1? | The reviewed active Curator Profile names the host, its Qualification is current, and the host has its own Curator enrollment (recording an Assignment when one exists). Ordinary profile switches take effect next run; enrollment disable/replace and security/Qualification revocation fence an active grant before publication, and superseded queued slices terminate cleanly as superseded. | Require an Assignment for every grant from v1, or fence active grants on any profile revision change. |
+| Where is grant history recorded, and what is the exact-replay horizon? | Keep a durable grant and terminal receipt with a bounded exact-replay window (defaulting to the grant's retention window before collapsing to a permanent terminal refusal that prevents re-execution), and continue emitting the existing `curator.run_completed` Activity Event for the run. | Add a separate Activity Event for grant lifecycle changes (with a versioned contract and updated fixtures) or retain full exact-replay payloads indefinitely. |
 
 ## Claims
 
