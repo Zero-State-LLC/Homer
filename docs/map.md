@@ -21,7 +21,7 @@ Accepted specs, one Linear Task per work packet:
 - Fleet monitoring through sparkDash (ZER-76): [`specs/fleet-monitoring/spec.md`](../specs/fleet-monitoring/spec.md), ADR 011. Its intake is in `homer-intake`, the Worker for machines ([ADR 013](../specs/adr/013-catalog-worker-boundary.md); deployment in [`docs/deployment/intake.md`](deployment/intake.md)).
 - Versioning and releases (ZER-90): [`specs/versioning/spec.md`](../specs/versioning/spec.md), [ADR 012](../specs/adr/012-one-product-version.md). Runbook: [`docs/deployment/releases.md`](deployment/releases.md).
 
-Accepted without a spec yet: the Work Assignment Router, [`docs/intent/work-assignment-router.md`](intent/work-assignment-router.md) and [ADR 007](../specs/adr/007-work-assignment-router-trust.md). Still a draft: credential administration, [`specs/credential-admin/spec.md`](../specs/credential-admin/spec.md), whose first slice is built (ZER-86).
+Accepted without a spec yet: the Work Assignment Router, [`docs/intent/work-assignment-router.md`](intent/work-assignment-router.md) and [ADR 007](../specs/adr/007-work-assignment-router-trust.md). Credential administration, [`specs/credential-admin/spec.md`](../specs/credential-admin/spec.md): slices 1 and 2 accepted on 2026-11-25 as built; slices 3 to 7 stay proposed until its open decisions are made (ZER-86).
 
 Hosting (Danny, 2026-11-23): runners are local, and Cloudflare handles everything else. The merge contract needs a Verdict, and the judge grades a Work Packet built from a Work Request; docs-only pull requests merge on Danny's acceptance. On 2026-11-24 Danny granted an admin bypass. The pull requests merged under it, among them the runner stack (#31 to #46) after a rebase onto `main` and the versioning stream (#76 to #82), are listed in its receipt. The code among them owes after-the-fact Verdicts (ZER-63); see [`docs/receipts/bypass-merges-2026-11-24.md`](receipts/bypass-merges-2026-11-24.md) and, for the merges after midnight UTC, [`docs/receipts/bypass-merges-2026-11-25.md`](receipts/bypass-merges-2026-11-25.md). The foundation intent, [`docs/intent/home-foundation.md`](intent/home-foundation.md), still governs the Event Ledger and Projections (ZER-9). Do not invent a Milestone date; an Unknown Date is a valid answer.
 
@@ -58,7 +58,7 @@ Route work into the right path, not into a chat.
 | Evidence, discovery, or implementation receipt | `docs/receipts/`, named `<topic>-<YYYY-MM-DD>.md` (a release's by its version) |
 | A release or a Worker deploy | the runbook, [`docs/deployment/releases.md`](deployment/releases.md); each deploy leaves a Deploy Receipt in `docs/receipts/` |
 | A Verdict for a pull request | the runbook, [`docs/deployment/work-requests.md`](deployment/work-requests.md), on the judge's machine |
-| Integration contract | `specs/integration-contracts/` (named in `CONTRIBUTING.md`; the folder arrives with the contracts work) |
+| Integration contract | [`specs/integration-contracts/`](../specs/integration-contracts/README.md), with its contract index and release table |
 | Activity Event from a Source System | the Event Ledger, via a Collector |
 | Team HANDOFF, STATUS, DECISIONS, or skills | `Zero-State-LLC/agent-context`, consumed through the Context Pin |
 
