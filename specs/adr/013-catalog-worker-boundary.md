@@ -4,6 +4,20 @@ Status: accepted by Danny on 2026-11-24 (#85), before fleet intake (ZER-80) star
 Task: ZER-88. Audit: [`docs/receipts/main-audit-2026-11-24.md`](../../docs/receipts/main-audit-2026-11-24.md),
 finding M4.
 
+## Proposed amendment: client-server Homer on AWS (draft)
+
+Not accepted. Applies only if Danny accepts the draft
+[client-server intent](../../docs/intent/client-server-aws.md) and
+ADRs [015](015-client-server-react-rest.md) to
+[021](021-mcp-server.md). The accepted text
+below is unchanged until then. O-numbers are the intent's open questions.
+
+- **Proposed to be superseded by [ADR 018](018-three-services-by-caller.md).**
+  Its reasons (blast radius, separate deploys and host names, a route declares
+  its caller) carry over to three Node.js services. Its one-way bindings become
+  database grants, which also give the calendar a read-only ledger, the gap this
+  ADR left open.
+
 ## Context
 
 One Worker, `homer-catalog`, has become Homer's whole back end. It serves eight
