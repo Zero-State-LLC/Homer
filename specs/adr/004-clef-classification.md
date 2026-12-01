@@ -3,6 +3,25 @@
 Status: proposed on 2026-11-22 at Danny's request, and not accepted.
 No model binding, paid inference, production deployment or automatic actuation enabled.
 
+## Proposed amendment: client-server Homer on AWS (draft)
+
+Not accepted. Applies only if Danny accepts the draft
+[client-server intent](../../docs/intent/client-server-aws.md) and
+ADRs [015](015-client-server-react-rest.md) to
+[021](021-mcp-server.md). The accepted text
+below is unchanged until then. O-numbers are the intent's open questions.
+
+- **Jev instead of Clef (D32).** Classification uses Jev, called over HTTPS
+  from `homer-jobs` ([ADR 018](018-three-services-by-caller.md)) through
+  Cloudflare Workers AI or OpenRouter, instead of Clef through a Worker's `AI`
+  binding. "Cloudflare Worker APIs and durable storage coordinate" becomes
+  Homer's services and PostgreSQL ([ADR 017](017-postgresql-storage.md)).
+- Every boundary in this ADR is unchanged: asynchronous, after admission;
+  ingestion works during a model outage; typed questions; abstention; and no
+  inference for Attribution, authorization, mappings, idleness, keys, deletion,
+  deadlines or runner control. The typed questions are re-checked against Jev
+  when this ADR is specified. It stays proposed and not built.
+
 ## Decision
 
 Use Workers AI Clef through an isolated provider adapter for bounded classification

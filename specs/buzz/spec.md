@@ -6,6 +6,28 @@ deployment is enabled by this file.
 Intent: [`docs/intent/buzz.md`](../../docs/intent/buzz.md), accepted by Danny on
 2026-11-23. Relay details come from Linear Task ZER-44, done on 2026-11-23.
 
+## Proposed amendment: client-server Homer on AWS (draft)
+
+Not accepted. Applies only if Danny accepts the draft
+[client-server intent](../../docs/intent/client-server-aws.md) and
+ADRs [015](../adr/015-client-server-react-rest.md) to
+[021](../adr/021-mcp-server.md). The accepted text
+below is unchanged until then. O-numbers are the intent's open questions.
+
+- **Where it runs.** "A scheduled Worker run" and the `homer-buzz` Worker become
+  `homer-jobs`, the only service holding Homer's Buzz key
+  ([ADR 018](../adr/018-three-services-by-caller.md)). The cursor rules, the
+  10-minute overlap, the allowlist and the alert engine are unchanged.
+- **Key.** `wrangler secret put BUZZ_HOMER_PRIVATE_KEY` becomes a secret in AWS
+  Secrets Manager (D13). "It lives only as a Worker secret" becomes "it lives
+  only in Secrets Manager and in `homer-jobs`' memory".
+- **Signing library.** `@noble/curves` stays, in Node.js instead of Workers.
+- **Allowlist.** `/v1/admin/buzz/channels` becomes `/api/v1/buzz-channels` on
+  `homer-api`, and its page becomes `/admin/buzz-channels`
+  ([API map](../api/README.md)).
+- **Unchanged.** "Cloudflare is a CDN only" in "Deployment facts" describes
+  Buzz's relay, not Homer, and stays.
+
 ## Deployment facts
 
 Observed by Grok Bot for ZER-44 on 2026-11-23. None of these is a secret.
