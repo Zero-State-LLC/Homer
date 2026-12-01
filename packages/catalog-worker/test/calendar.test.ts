@@ -1,5 +1,5 @@
 import { runInDurableObject } from "cloudflare:test";
-import { openEventLedger } from "@zs-home/event-ledger";
+import { openEventLedger, type LedgerEntry } from "@zs-home/event-ledger";
 import { event } from "../../event-ledger/test/fixture.js";
 import { env as bindings } from "cloudflare:workers";
 import { beforeAll, beforeEach, expect, it } from "vitest";
@@ -136,6 +136,85 @@ it("projects corrected verified history with Pacific day, Project and Actor filt
   expect(await (await request("/v1/calendar?actorKind=unattributed")).json()).toMatchObject({
     observedEvents: 1,
     buckets: [{ events: [{ actor: { sourceAccount: "synthetic-account" } }] }],
+  });
+});
+it("applies cross-page Corrections before selecting a day at the 2,000-entry ceiling", async () => {
+  const ledgerId = env.EVENT_LEDGER.idFromName("event-ledger");
+  const stub = env.EVENT_LEDGER.get(ledgerId);
+  const otherDay = "2026-11-19T12:00:00Z";
+  const retracted = event("boundary-retracted");
+  const moved = { ...event("boundary-moved"), occurredAt: otherDay };
+  const kept = event("boundary-kept");
+  const correctedTime = "2026-11-18T23:30:00Z";
+
+  await runInDurableObject(stub, (ledger) => {
+    expect(ledger.appendActivityEvent(retracted).outcome).toBe("appended");
+    expect(ledger.appendActivityEvent(moved).outcome).toBe("appended");
+    expect(ledger.appendActivityEvent(kept).outcome).toBe("appended");
+    for (let sequence = 4; sequence <= 1_000; sequence++) {
+      ledger.appendActivityEvent({ ...event(`boundary-${sequence}`), occurredAt: otherDay });
+    }
+    expect(
+      ledger.appendCorrection({
+        contract: "home.correction/v1",
+        correctionId: "boundary-retract",
+        targetEventKey: retracted.eventKey,
+        action: "retract",
+        reason: "Source retracted event",
+        provenance: retracted.provenance,
+      }),
+    ).toMatchObject({ outcome: "appended", receipt: { sequence: 1_001 } });
+    for (let sequence = 1_002; sequence < 2_000; sequence++) {
+      ledger.appendActivityEvent({ ...event(`boundary-${sequence}`), occurredAt: otherDay });
+    }
+    expect(
+      ledger.appendCorrection({
+        contract: "home.correction/v1",
+        correctionId: "boundary-supersede",
+        targetEventKey: moved.eventKey,
+        action: "supersede",
+        reason: "Source corrected event time",
+        replacement: { ...moved, occurredAt: correctedTime },
+        provenance: moved.provenance,
+      }),
+    ).toMatchObject({ outcome: "appended", receipt: { sequence: 2_000 } });
+  });
+
+  const pages: { fromSequence: number; throughSequence: number; size: number }[] = [];
+  const e = {
+    ...env,
+    ...config,
+    EVENT_LEDGER: {
+      idFromName: () => ledgerId,
+      get: () => ({
+        head: () => stub.head(),
+        async readHistory(options: { fromSequence: number; throughSequence: number }) {
+          const page = await (stub.readHistory(options) as Promise<LedgerEntry[]>);
+          pages.push({ ...options, size: page.length });
+          return page;
+        },
+      }),
+    },
+  } as unknown as Env;
+  const response = await request("/v1/calendar?day=2026-11-18&timeZone=UTC", true, e);
+  expect(response.status).toBe(200);
+  expect(pages).toEqual([
+    { fromSequence: 1, throughSequence: 2_000, size: 1_000 },
+    { fromSequence: 1_001, throughSequence: 2_000, size: 1_000 },
+  ]);
+  expect(await response.json()).toMatchObject({
+    state: "ready",
+    head: { sequence: 2_000 },
+    observedEvents: 2,
+    buckets: [
+      {
+        key: "2026-11-18",
+        events: [
+          { eventKey: kept.eventKey, occurredAt: kept.occurredAt },
+          { eventKey: moved.eventKey, occurredAt: correctedTime },
+        ],
+      },
+    ],
   });
 });
 it("reports unavailable and oversized Event Ledgers without a fabricated empty success", async () => {
