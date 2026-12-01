@@ -110,6 +110,7 @@ The source's target date, and the instant of the Activity Event that verifiably 
 
 **Release Gate**:
 A condition a Release must pass in an environment: CI green on the tagged commit, passing software-factory Verdicts for the code in it, Danny's merge and tag, and a Deploy Receipt for each Worker deployed there.
+_Proposed, not accepted ([client-server intent](docs/intent/client-server-aws.md))_: "for each Worker" becomes "for each Service".
 
 **Release**:
 A tagged product version: `vX.Y.Z`, or a release candidate `vX.Y.Z-rc.N`. Danny tags the merge commit of its release pull request; Agents never push a tag.
@@ -120,6 +121,11 @@ The product version plus the commit the code was built from, as in `0.1.0+a1b2c3
 
 **Deploy Receipt**:
 The file in `docs/receipts/` recording one deploy of one Worker to one environment: tag and commit, Cloudflare version id, migration tags, time, the version the Worker reports, and who deployed.
+_Proposed, not accepted ([client-server intent](docs/intent/client-server-aws.md))_: one deploy of one Service; the image digest and the database migration replace the Cloudflare version id and migration tags.
+
+**Service** _(proposed, not accepted; [client-server intent](docs/intent/client-server-aws.md))_:
+One deployable Homer process, named by who calls it: `homer-api` for people and agents, `homer-intake` for GitHub and machines, `homer-jobs` for scheduled work.
+_Avoid_: Worker (Cloudflare's term), worker (for the runner)
 
 ## software-factory
 
@@ -164,6 +170,7 @@ _Avoid_: model, provider
 
 **Model Provider**:
 Where a Harness's model runs: Anthropic, OpenAI, Cloudflare Workers AI, a local OpenAI-compatible endpoint, or xAI. Chosen separately from the Harness. A Model Provider is not a Source System; Homer does not observe it.
+_Proposed, not accepted ([client-server intent](docs/intent/client-server-aws.md))_: Cloudflare Workers AI stays a Model Provider, and OpenRouter is added (D33).
 _Avoid_: Source System, backend
 
 **Host Adapter**:
@@ -243,7 +250,20 @@ The stable id of one Alert, such as `fleet:delphi:thermal`. Homer posts again un
 
 **Scope**:
 What an MCP or API caller may do: `read`, `claim` (Work Session and Handoff writes for oneself) or `admin`. Read never implies claim; claim never implies admin.
+_Proposed, not accepted ([client-server intent](docs/intent/client-server-aws.md))_: a Scope is the set of Permissions a caller holds; `read`, `claim` and `admin` become named bundles of Permissions.
 _Avoid_: role, permission level
+
+**Permission** _(proposed, not accepted; [client-server intent](docs/intent/client-server-aws.md))_:
+One action on one resource, named `<resource>:<action>`, such as `calendar:read` or `repository-mappings:write`. Every API operation and MCP tool needs exactly one. Holding every Permission is admin.
+_Avoid_: role (a role is a named bundle of Permissions)
+
+**Member** _(proposed, not accepted; [client-server intent](docs/intent/client-server-aws.md))_:
+A person with a Homer account, invited by an admin and identified for sign-in by one email. A Member is a Human, with a permanent UUID; their principal is derived from that UUID, never the email.
+_Avoid_: user (in specs), account
+
+**Access Token** _(proposed, not accepted; [client-server intent](docs/intent/client-server-aws.md))_:
+A secret a caller other than the browser sends to Homer. A personal Access Token is created by a Member, marked Human or Agent, and holds a subset of the Member's Permissions; a machine Access Token is created by an admin for one machine. Homer stores only its hash.
+_Avoid_: API key, service token
 
 **Credential**:
 A metadata reference to an integration credential with an explicit owner Actor,
