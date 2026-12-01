@@ -17,6 +17,31 @@ Homer gets one product version. Every Activity Event names the exact code that
 made it, every Worker can say which release it runs, and a release is a tag
 Danny cuts with notes from the CHANGELOG. Contracts keep their own versions.
 
+## Proposed amendment: client-server Homer on AWS (draft)
+
+Not accepted. Applies only if Danny accepts the draft
+[client-server intent](../../docs/intent/client-server-aws.md) and
+ADRs [015](../adr/015-client-server-react-rest.md) to
+[021](../adr/021-mcp-server.md). The accepted text
+below is unchanged until then. O-numbers are the intent's open questions.
+
+- **Worker version** becomes "Service version"
+  ([ADR 020](../adr/020-versions-and-deploys-on-aws.md)).
+  `CF_VERSION_METADATA` is replaced by the image labels and the Build Version.
+  `homer-api` serves `GET /api/v1/version`. In its body, `workerVersionId` and
+  `workerVersionTag` become `imageDigest` and `releaseTag`.
+- **Deploy a Worker** becomes "Deploy a service": migrations, then
+  `homer-intake`, `homer-jobs`, `homer-api`, then the React application, from
+  GitHub Actions (D14) with approval from Danny, Badri or Fry (D51).
+- **The deploy receipt** records image digests and the database migration
+  instead of the Cloudflare version id and Durable Object migration tags.
+- **Staging.** Production only for v1 (D9). The release candidate deploy to
+  staging waits until staging exists. Danny must accept this change to the
+  Release Gate (O14).
+- **Unchanged.** The Product Version, `scripts/version.mjs`,
+  `scripts/check-versions.mjs`, the Build Version, the CHANGELOG, tags by Danny
+  only, `scripts/deploy-check.mjs`, and Provenance `collectorVersion`.
+
 ## Facts this spec rests on
 
 | Fact | Source |
