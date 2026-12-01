@@ -70,3 +70,5 @@ jobs:
         run: bash scripts/check-context-pin.sh
       - name: Prove the pin check refuses a tampered pin
         run: bash scripts/test-check-context-pin.sh
+      - name: Prove the Work Packet schema check fails closed
+        run: bash scripts/test-check-factory-schema.sh

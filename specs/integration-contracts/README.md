@@ -37,6 +37,8 @@ ledger defines and validates it (`packages/event-ledger/src/types.ts` and
 
 `upstream/software-factory/work_packet.schema.json` is a pinned snapshot of software-factory's Work Packet schema, not code. `upstream/software-factory/PIN.json` stores its sha256. Do not edit the snapshot here. Refresh it with `scripts/check-factory-schema.sh` in a reviewed pull request.
 
+The local check returns `UNCHECKED` (exit 2) when upstream main is unreadable.
+
 ## Versioning
 
 An additive optional field is a minor change: update the current major file and its fixtures.
