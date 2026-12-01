@@ -6,6 +6,19 @@ schedule to `homer-intake` or `homer-catalog`.
 Tasks: ZER-55 and ZER-82 need a place to run; ZER-54 (Buzz collection) will run
 here too.
 
+## Proposed amendment: client-server Homer on AWS (draft)
+
+Not accepted. Applies only if Danny accepts the draft
+[client-server intent](../../docs/intent/client-server-aws.md) and
+ADRs [015](015-client-server-react-rest.md) to
+[021](021-mcp-server.md). The accepted text
+below is unchanged until then. O-numbers are the intent's open questions.
+
+- **Proposed to be superseded by [ADR 018](018-three-services-by-caller.md).**
+  `homer-jobs` takes this ADR's role: the only service that holds Homer's Buzz
+  key, the every-minute Alert schedule and Buzz collection. The Alert state
+  becomes `alerts.*` tables ([ADR 017](017-postgresql-storage.md)).
+
 ## Context
 
 Homer posts Alerts to the Buzz `homer` channel, signed with its own key (Buzz
