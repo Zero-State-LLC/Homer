@@ -14,6 +14,19 @@ On 2026-11-18 at 5:14 PM PT, Danny asked, relayed by Boof, for Cloudflare D1 or 
 
 The selected design is one SQLite-backed Durable Object, addressed with `idFromName("event-ledger")`. Canonical JSON comes from `canonicalize` 5.1.0. Trusted internal callers use `openEventLedger`, `appendActivityEvent`, `appendCorrection`, `readHistory`, `head`, `verifyHistory`, and `replayEffectiveHistory`.
 
+## Proposed amendment: client-server Homer on AWS (draft)
+
+Not accepted. Applies only if Danny accepts the draft
+[client-server intent](../../docs/intent/client-server-aws.md) and
+ADRs [015](../adr/015-client-server-react-rest.md) to
+[021](../adr/021-mcp-server.md). The accepted text
+below is unchanged until then. O-numbers are the intent's open questions.
+
+- This plan records how the Durable Object backend was chosen and built. If ADR
+  [017](../adr/017-postgresql-storage.md) is accepted, it is superseded for
+  storage and runtime. It is kept as history; do not rewrite it. Phase P1 of the
+  [platform migration spec](../platform-migration/spec.md) gets its own plan.
+
 ## Storage backend
 
 Use one [SQLite-backed Durable Object](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/) of class `EventLedgerObject`. Resolve it with `idFromName("event-ledger")`. Run every storage statement inside that object through `ctx.storage.sql.exec`. Run every append inside one `ctx.storage.transactionSync` callback.

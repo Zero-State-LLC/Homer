@@ -5,6 +5,38 @@ Status: accepted by Danny on 2026-11-19 UTC (2026-11-18 PT).
 - Foundation intent — [Homer foundation](../../docs/intent/home-foundation.md)
 - Task — [ZER-9](https://linear.app/zer0state/issue/ZER-9)
 
+## Proposed amendment: client-server Homer on AWS (draft)
+
+Not accepted. Applies only if Danny accepts the draft
+[client-server intent](../../docs/intent/client-server-aws.md) and
+ADRs [015](../adr/015-client-server-react-rest.md) to
+[021](../adr/021-mcp-server.md). The accepted text
+below is unchanged until then. O-numbers are the intent's open questions.
+
+- **Storage.** The ledger moves from the SQLite Durable Object to the
+  `ledger.entries` and `ledger.meta` tables
+  ([ADR 017](../adr/017-postgresql-storage.md)). Every rule in "Activity
+  Events", "Corrections" and "Integrity and reading" is unchanged: append-only,
+  Event Keys, Provenance, Duplicate, Conflict, Corrections, the digest chain and
+  the 1 MiB payload limit.
+- **Serialized appends.** One transaction takes an advisory lock, reads the
+  head and appends. Unique constraints on `sequence`, `event_key` and
+  `correction_id` back it up. `entry_json` stays canonical `text`, never
+  `jsonb`.
+- **Who may append.** The "trusted binding" becomes a database role:
+  `homer_intake` and `homer_jobs` may append, and `homer_api` may only read
+  ([ADR 018](../adr/018-three-services-by-caller.md)). No role may `UPDATE` or
+  `DELETE` an entry.
+- **Deferred (D12).** "Bounded archive and isolated restore" and "Hosted
+  recovery runner" are deferred, not removed: the archive format stays for when
+  recovery returns. The `Symbol.dispose` note and the R2 and Workflow parts lapse
+  with Cloudflare.
+- **Reading at scale.** The calendar keeps reading the whole history, with its
+  2,000-entry limit, in v1 (D44). A scalable read is revisited later.
+- **Acceptance scenarios** are ported unchanged and run against PostgreSQL
+  (phase P1). "The ledger is reopened" means a new connection and a restarted
+  service.
+
 ## Scope
 
 Collectors need one ordered history of Activity Events. A Projection needs to rebuild from that history and apply Corrections while preserving the original evidence. The first delivery covers the Event Ledger package, its append and read behavior, and verification of the stored sequence. FORGE will choose the storage backend and test the guarantees against it. Live Collectors, Projection interfaces, Source Freshness budgets, and the Control Room migration belong to later work.
