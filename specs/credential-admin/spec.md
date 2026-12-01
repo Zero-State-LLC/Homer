@@ -5,6 +5,32 @@ Status: accepted by Danny on 2026-11-25 for slices 1 and 2 as #32 built them
 at the end are made. Requested by Danny on 2026-11-21.
 No live credentials, permissions or provider settings are changed by this proposal.
 
+## Proposed amendment: client-server Homer on AWS (draft)
+
+Not accepted. Applies only if Danny accepts the draft
+[client-server intent](../../docs/intent/client-server-aws.md) and
+ADRs [015](../adr/015-client-server-react-rest.md) to
+[021](../adr/021-mcp-server.md). The accepted text
+below is unchanged until then. O-numbers are the intent's open questions.
+
+- **Secret backend (D13).** "Cloudflare Secrets Store is the preferred backend
+  for compatible Workers" becomes "AWS Secrets Manager is the backend". Its
+  references (Cloudflare secret management, access control, Worker bindings)
+  become the Secrets Manager equivalents in the phase P5 spec. "Keep values out
+  of D1, KV, R2 archives" becomes "out of PostgreSQL, S3 and archives".
+- **Who can read values.** "Bound services can read values" becomes "an IAM role
+  allowed `secretsmanager:GetSecretValue` on that secret can read it". The
+  catalog service (`homer-api`) gets no such permission.
+- **Admin UI** becomes React pages ([ADR 015](../adr/015-client-server-react-rest.md));
+  every rule about secret fields, browser persistence, CSP, CSRF protection,
+  origin checks, `no-store` and never retrying a write stays. "Same-origin
+  requests" becomes requests from allowlisted application origins through
+  strict CORS (D40).
+- **Sign-in.** "The existing authenticated Access route" becomes
+  [ADR 019](../adr/019-identity-and-access-on-aws.md). Fresh authentication for
+  consequential actions maps to Cognito's `auth_time` and the MFA choice (O1b).
+  "Automation uses separately scoped workload identity" maps to Agent tokens.
+
 ## Intent
 
 Provide Admin > Credentials for shared stack credentials and developer-owned

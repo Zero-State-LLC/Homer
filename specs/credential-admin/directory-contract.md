@@ -6,6 +6,34 @@ and [delivery Task 2](delivery-contract.md#2-inspect-scoped-credentials-and-deve
 Glossary: Credential, Credential Directory, Identity Binding, Actor, Accountable
 Human, Project and Scope in `CONTEXT.md`. No real enrollment is included.
 
+## Proposed amendment: client-server Homer on AWS (draft)
+
+Not accepted. Applies only if Danny accepts the draft
+[client-server intent](../../docs/intent/client-server-aws.md) and
+ADRs [015](../adr/015-client-server-react-rest.md) to
+[021](../adr/021-mcp-server.md). The accepted text
+below is unchanged until then. O-numbers are the intent's open questions.
+
+- **Trusted deployment boundary.** The `CREDENTIAL_DIRECTORY` Worker service
+  binding becomes a fixed private HTTP client configured in `homer-api`, with the
+  same rules: a fixed URL, no caller-controlled URL, identity, query or body; a
+  3-second deadline; a 1 MiB body limit; status 200 and JSON required; no
+  redirects. How `homer-api` authenticates to the directory service is fixed in
+  the phase P5 spec, using a secret in Secrets Manager.
+- **Identity Bindings.** `principalKind: human` covers a Member's session and
+  Human tokens; `workload` covers Agent tokens and machine tokens
+  ([ADR 019](../adr/019-identity-and-access-on-aws.md)). The rules that a
+  workload binds to an Agent with an Accountable Human, and a Human never
+  inherits a workload identity, are unchanged.
+- **Routes.** `/v1/credentials`, `/v1/credentials/{id}` and `/v1/my-setup`
+  become `/api/v1/credentials`, `/api/v1/credentials/{id}` and
+  `/api/v1/me/setup`; the `/v1/workspace/*` pages and their `directory.js` and
+  `.css` routes become the React pages `/credentials` and `/my-setup`
+  ([API map](../api/README.md)).
+- **Local harness.** The synthetic directory Worker and synthetic Access keys
+  become a synthetic directory service and synthetic issuer in Docker Compose.
+  The fixtures in `scripts/catalog-browser/` are reused.
+
 ## Trusted deployment boundary
 
 The optional `CREDENTIAL_DIRECTORY` Worker service binding accepts a fixed GET

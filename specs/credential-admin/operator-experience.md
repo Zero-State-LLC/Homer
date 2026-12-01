@@ -7,6 +7,22 @@ The credential journeys, offboarding and trace screens stay proposed. Proposed o
 Companion to the credential specification and trace archive PR #30.
 No live UI, access policy, credential or deployment changes are included.
 
+## Proposed amendment: client-server Homer on AWS (draft)
+
+Not accepted. Applies only if Danny accepts the draft
+[client-server intent](../../docs/intent/client-server-aws.md) and
+ADRs [015](../adr/015-client-server-react-rest.md) to
+[021](../adr/021-mcp-server.md). The accepted text
+below is unchanged until then. O-numbers are the intent's open questions.
+
+- The rows "Cloudflare Secrets Store access control" and "Cloudflare audit logs"
+  become AWS Secrets Manager resource policies and AWS CloudTrail, with the same
+  product meaning: metadata access is separate from consuming a secret, and
+  provider actions have audit evidence (D13).
+- The screens become React pages ([ADR 015](../adr/015-client-server-react-rest.md)).
+  Their look is open (O8); their journeys, states and accessibility rules are
+  unchanged.
+
 ## 1. Product decision
 
 Make Homer admin an operations workspace that answers:
