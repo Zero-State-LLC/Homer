@@ -2,6 +2,21 @@
 
 Status: accepted with the Homer foundation intent (Danny, 2026-11-19).
 
+## Proposed amendment: client-server Homer on AWS (draft)
+
+Not accepted. Applies only if Danny accepts the draft
+[client-server intent](../../docs/intent/client-server-aws.md) and
+ADRs [015](../adr/015-client-server-react-rest.md) to
+[021](../adr/021-mcp-server.md). The accepted text
+below is unchanged until then. O-numbers are the intent's open questions.
+
+- Nothing in this spec depends on Cloudflare. The Projections stay pure
+  functions over effective Activity Events.
+- If accepted, the events come from PostgreSQL instead of
+  `ledger.readHistory()`. The calendar's whole-history read and its 2,000-entry
+  limit stay in v1 (D44) and are revisited later. The Display Time Zone, bucketing,
+  filters and Unknown Date rules are unchanged.
+
 ## Requirements and contracts
 
 The package accepts effective Activity Events in append order, obtained with
