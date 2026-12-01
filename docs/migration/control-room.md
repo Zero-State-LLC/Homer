@@ -3,6 +3,22 @@
 Status: source discovery complete; production cutover not started.
 Date: 2026-11-18 PT.
 
+## Proposed amendment: client-server Homer on AWS (draft)
+
+Not accepted. Applies only if Danny accepts the draft
+[client-server intent](../intent/client-server-aws.md) and ADRs
+[015](../../specs/adr/015-client-server-react-rest.md) to
+[021](../../specs/adr/021-mcp-server.md). The text below is unchanged until then.
+
+- "The Homer Durable Object", reached through "a cross-Worker binding or
+  authenticated gateway", becomes the Event Ledger in PostgreSQL, reached through
+  Homer's services: the REST API, `homer-intake`, or the MCP server, with an
+  access token ([ADR 017](../../specs/adr/017-postgresql-storage.md),
+  [ADR 019](../../specs/adr/019-identity-and-access-on-aws.md),
+  [ADR 021](../../specs/adr/021-mcp-server.md)).
+- This note decides nothing about the Control Room. Its migration stays out of
+  scope of that intent (D17), and Badri decides it later.
+
 ## Verified baseline
 
 The editable Control Room source was opened through Sites at commit
