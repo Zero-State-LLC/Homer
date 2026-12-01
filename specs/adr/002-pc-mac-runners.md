@@ -10,6 +10,21 @@ repositories only. Homer is public, so its own CI stays on GitHub-hosted runners
 and the runner group keeps GitHub's default of serving no public repository.
 Homer still manages the runners in its fleet pages.
 
+## Proposed amendment: client-server Homer on AWS (draft)
+
+Not accepted. Applies only if Danny accepts the draft
+[client-server intent](../../docs/intent/client-server-aws.md) and
+ADRs [015](015-client-server-react-rest.md) to
+[021](021-mcp-server.md). The accepted text
+below is unchanged until then. O-numbers are the intent's open questions.
+
+- "A separate Durable Object from the repository catalog" becomes separate
+  `fleet.*` tables, apart from `catalog.*` ([ADR 017](017-postgresql-storage.md)).
+  "Admin authentication" follows [ADR 019](019-identity-and-access-on-aws.md):
+  Members with Permissions. "Same-origin protection" becomes the CORS allowlist
+  and the `Origin` check on writes (D40). "Browser tests against a real local
+  Worker" become browser tests against Docker Compose.
+
 ## Decision
 
 Manage a dynamic fleet in Homer, initially one PC and one Mac. Machine aliases,
