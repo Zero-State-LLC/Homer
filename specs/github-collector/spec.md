@@ -3,6 +3,18 @@
 Status: accepted with the foundation intent (Danny, 2026-11-19), as step 2 of the
 Control Room migration sequence. No live collection or deployment is enabled.
 
+## Proposed amendment: client-server Homer on AWS (draft)
+
+Not accepted. Applies only if Danny accepts the draft
+[client-server intent](../../docs/intent/client-server-aws.md) and
+ADRs [015](../adr/015-client-server-react-rest.md) to
+[021](../adr/021-mcp-server.md). The accepted text
+below is unchanged until then. O-numbers are the intent's open questions.
+
+- The mapping is pure and unchanged. "Appends it through the trusted ledger
+  binding" (workflow step 5) becomes "appends it through the ledger store as a
+  role allowed to append" ([ADR 018](../adr/018-three-services-by-caller.md)).
+
 ## Contract
 
 `mapMergedPullRequest(input, context)` maps an untrusted JSON response from
