@@ -396,6 +396,8 @@ export const CURATOR_INSTRUCTIONS = [
 
 /** One flag the runner gathered. `complete` is false when any of its evidence was unreachable. */
 export interface GatheredFlag {
+  /** The Event Key of the Knowledge Flag's Activity Event. */
+  readonly eventKey: string;
   readonly link: string;
   readonly complete: boolean;
 }
@@ -403,6 +405,8 @@ export interface GatheredFlag {
 export type FlagResult = "addressed" | "unclear" | "conflict";
 
 export interface FlagReport {
+  readonly eventKey: string;
+  /** The gathered display link used by the Harness. */
   readonly flag: string;
   readonly result: FlagResult;
 }
@@ -442,13 +446,20 @@ export function readFlagReport(
     // A second entry for the same flag makes both untrustworthy.
     claimed.set(entry.flag, claimed.has(entry.flag) ? null : result);
   }
-  return gathered.map(({ link, complete }) => {
+  const links = new Set<string>();
+  const ambiguous = new Set<string>();
+  for (const { link } of gathered) {
+    if (links.has(link)) ambiguous.add(link);
+    links.add(link);
+  }
+  return gathered.map(({ eventKey, link, complete }) => {
     const result = claimed.get(link);
-    if (!complete || result === undefined || result === null || !FLAG_RESULTS.has(result)) {
-      return { flag: link, result: "unclear" };
+    const flag = { eventKey, flag: link };
+    if (!complete || ambiguous.has(link) || !result || !FLAG_RESULTS.has(result)) {
+      return { ...flag, result: "unclear" };
     }
-    if (result === "addressed" && !changed) return { flag: link, result: "unclear" };
-    return { flag: link, result: result as FlagResult };
+    if (result === "addressed" && !changed) return { ...flag, result: "unclear" };
+    return { ...flag, result: result as FlagResult };
   });
 }
 
@@ -504,6 +515,7 @@ export interface HostAdapter {
 }
 
 export interface InputSource {
+  /** Gathers Knowledge Flags with their validated Activity Event identities. */
   gather(): Promise<InputsHandle>;
 }
 
@@ -533,12 +545,91 @@ export interface PublishRequest {
   readonly files: readonly AcceptedFile[];
   /** Links of the flags addressed; the pull request cites only these. */
   readonly flags: readonly string[];
+  /** Event Keys of the addressed Knowledge Flags, recorded with the publication. */
+  readonly addressedEventKeys: readonly string[];
   readonly profileRevision: number;
 }
 
 /** Trusted: commits in its own clone with hooks disabled. Never reads the agent's folder. */
 export interface Publisher {
-  publish(request: PublishRequest): Promise<{ readonly number: number; readonly url: string }>;
+  /**
+   * Looks up this exact head branch in the target repository, including closed and merged pull
+   * requests. Verify publication metadata, including the addressed Event Keys bound to the
+   * exact PR and published head. An ambiguous or unverifiable result must throw.
+   * Return null only if both the branch and PR are absent.
+   */
+  findByBranch(branch: string): Promise<PublishedRun | null>;
+  /** Creates a publication with trusted request metadata; must refuse an existing branch. */
+  publish(request: PublishRequest): Promise<PullRequest>;
+}
+
+export interface PullRequest {
+  readonly number: number;
+  readonly url: string;
+  /** `closed` means closed without merging. */
+  readonly state: "open" | "merged" | "closed";
+}
+
+export interface PublishedRun extends Omit<PublishRequest, "branch"> {
+  readonly pullRequest: PullRequest;
+}
+
+function matchesPublication(request: PublishRequest, found: PublishedRun): boolean {
+  if (
+    found.profileRevision !== request.profileRevision ||
+    found.flags.length !== request.flags.length ||
+    found.files.length !== request.files.length ||
+    !request.flags.every((flag, index) => flag === found.flags[index])
+  ) {
+    return false;
+  }
+  const expectedKeys = new Set(request.addressedEventKeys);
+  if (
+    !Array.isArray(found.addressedEventKeys) ||
+    found.addressedEventKeys.length !== expectedKeys.size
+  ) {
+    return false;
+  }
+  for (const key of found.addressedEventKeys) {
+    if (typeof key !== "string" || !expectedKeys.delete(key)) return false;
+  }
+
+  const expected = new Map(request.files.map(({ path, contents }) => [path, contents]));
+  for (const { path, contents } of found.files) {
+    if (expected.get(path) !== contents) return false;
+    expected.delete(path);
+  }
+  return expected.size === 0;
+}
+
+function reusablePullRequest(pullRequest: PullRequest): PullRequest {
+  if (pullRequest.state !== "open" && pullRequest.state !== "merged") {
+    throw new Error("published run requires an open or merged pull request");
+  }
+  return pullRequest;
+}
+
+async function publishOrReconcile(
+  publisher: Publisher,
+  request: PublishRequest,
+): Promise<PullRequest> {
+  const lookup = async () => {
+    const found = await publisher.findByBranch(request.branch);
+    if (!found) return null;
+    if (!matchesPublication(request, found))
+      throw new Error("published run differs from accepted changes");
+    return reusablePullRequest(found.pullRequest);
+  };
+
+  const existing = await lookup();
+  if (existing) return existing;
+  try {
+    return reusablePullRequest(await publisher.publish(request));
+  } catch (error) {
+    const recovered = await lookup();
+    if (recovered) return recovered;
+    throw error;
+  }
 }
 
 export interface RunRequest {
@@ -558,6 +649,7 @@ export type FailureCode =
   | "publish_failed";
 
 export interface NeedsHuman {
+  /** The Knowledge Flag's Event Key. */
   readonly flag: string;
   readonly result: "unclear" | "conflict";
 }
@@ -573,13 +665,13 @@ export interface RunReceipt {
   readonly outcome: "opened_pull_request" | "nothing_to_change" | "failed";
   readonly code?: FailureCode;
   readonly session?: SessionOutcome;
-  /** Flags the pull request addresses. Empty unless a pull request opened. */
+  /** Event Keys of flags the pull request addresses. Empty unless a pull request opened. */
   readonly addressed: readonly string[];
   /** Flags the curator could not act on. They stay open. Empty when the run failed. */
   readonly needsHuman: readonly NeedsHuman[];
   readonly unmet?: readonly UnmetNeed[];
   readonly refusals?: readonly ChangeRefusal[];
-  readonly pullRequest?: { readonly number: number; readonly url: string };
+  readonly pullRequest?: PullRequest;
   readonly cleanup?: "ok" | "failed";
 }
 
@@ -646,6 +738,17 @@ export async function runCurator(deps: RunDependencies, request: RunRequest): Pr
   let inputs: InputsHandle;
   try {
     inputs = await deps.inputs.gather();
+    const keys = inputs.flags.map(({ eventKey }) => eventKey);
+    if (
+      new Set(keys).size !== keys.length ||
+      !keys.every(
+        (key) =>
+          typeof key === "string" &&
+          /^(buzz|github|linear):knowledge\.flagged:[A-Za-z0-9._:/#@-]{1,200}$/.test(key),
+      )
+    ) {
+      return failedReceipt(base, "inputs_failed");
+    }
   } catch {
     return failedReceipt(base, "inputs_failed");
   }
@@ -720,8 +823,10 @@ async function finishRun(
 
   const changed = check.accepted.length > 0;
   const reports = readFlagReport(session.report, inputs.flags, changed);
-  const addressed = reports.filter((r) => r.result === "addressed").map((r) => r.flag);
-  const needsHuman = reports.filter((r): r is NeedsHuman => r.result !== "addressed");
+  const addressed = reports.filter((r) => r.result === "addressed");
+  const needsHuman = reports.flatMap<NeedsHuman>(({ eventKey, result }) =>
+    result === "addressed" ? [] : [{ flag: eventKey, result }],
+  );
   if (!changed) {
     return { ...base, session: outcome, addressed: [], needsHuman, outcome: "nothing_to_change" };
   }
@@ -746,17 +851,19 @@ async function finishRun(
     return failedReceipt(base, "changes_refused", { session: outcome, refusals });
   }
 
+  const addressedEventKeys = addressed.map((report) => report.eventKey);
   try {
-    const pullRequest = await deps.publisher.publish({
+    const pullRequest = await publishOrReconcile(deps.publisher, {
       branch,
       files,
-      flags: addressed,
+      flags: addressed.map((report) => report.flag),
+      addressedEventKeys,
       profileRevision: profile.revision,
     });
     return {
       ...base,
       session: outcome,
-      addressed,
+      addressed: addressedEventKeys,
       needsHuman,
       outcome: "opened_pull_request",
       pullRequest,

@@ -141,6 +141,7 @@ All notable changes to Homer are recorded here. Format: [Keep a Changelog](https
 - Treat rate-limited documentation links as failed checks after retries.
 - Clarify the specification acceptance date in UTC and Pacific Time.
 - Pin Work Packet plan links to a retained commit and assign replay corruption coverage to ZER-21.
+- Curator Run receipts use Knowledge Flag Event Keys and reconcile publication against an exact matching open or merged pull request.
 - Preserve client input and integrity errors, cover byte-capped paging, align runtime versions, and guard the local smoke route.
 - Poll a read-only readiness route before the smoke check writes synthetic events.
 - Report Source Freshness conflicts and invalid checkpoints; document Projection edge semantics.

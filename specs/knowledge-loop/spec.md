@@ -166,6 +166,32 @@ sees why an option is unavailable on a machine.
 
 Qualification is per profile and host. Switching the host clears it.
 
+### Publisher adapter
+
+The trusted Publisher must implement `findByBranch(branch)` for the exact head
+branch in the target repository. The lookup includes open, merged, and closed
+unmerged pull requests. It returns the verified published file changes, ordered
+flag display links, addressed Knowledge Flag Event Keys, Curator Profile revision,
+and pull request number, URL, and state. The Publisher records the Event Keys from
+the accepted request in trusted publication metadata bound to the exact pull
+request and published head. It verifies that binding on lookup and fails if
+the Event Key evidence is missing or unverifiable. It may return `null` only when
+both the branch and its pull request are absent. It must fail if the lookup is
+ambiguous, incomplete, or finds a branch without a verifiable pull request.
+
+The Publisher must create a new branch in its own clean clone at `main` and
+commit only the accepted files, with Git hooks disabled and no configuration
+from the agent's folder. Published file changes are measured against `main`.
+The Publisher must refuse to overwrite or reuse an existing branch. The runner
+looks up the branch before publishing and again if publishing fails. It may
+reuse an open or merged pull request only when the file paths and their exact
+contents, the ordered flag links, the addressed Event Key set, and the Curator
+Profile revision all match the accepted request. A closed unmerged pull request,
+a mismatch, or a failed lookup results in `publish_failed`. If publishing fails and
+the second lookup finds nothing, the run also reports `publish_failed`. A separate
+retry that produces different accepted output fails the same match check and
+leaves the existing branch available for inspection.
+
 ### Docker host adapter
 
 The first adapter runs the harness in Docker on Linux. It serves Danny's machine,
@@ -206,7 +232,8 @@ Galadriel.
    The core checks the profile's needs against the host adapter's `describe()`
    before anything starts. An unmet need ends the run with a receipt naming it.
 3. The runner, trusted code on the host, gathers inputs:
-   - open flags from Homer;
+   - open Knowledge Flags from Homer, each with its unique, valid Event Key
+     and display link;
    - each flag's text from its source, with the curator's Buzz key or the GitHub
      App;
    - the evidence each flag links to, one level deep: a Buzz thread in a channel the
@@ -217,7 +244,9 @@ Galadriel.
    It writes them as files into an `inputs/` folder outside the repository copy.
    A link it cannot reach, or one past the limits, is listed as unreachable, and
    the run reports that flag as unclear rather than guessing, whatever the agent
-   reports.
+   reports. The runner fails with `inputs_failed` before exporting a workspace
+   if a flag lacks a valid Event Key or shares its Event Key with another flag.
+   A shared display link leaves all flags with that link unclear.
 4. It exports Homer's files at `main` into a fresh folder with no Git metadata:
    no `.git` folder, hooks, or config. The runner keeps its own clone elsewhere,
    which the agent never sees.
@@ -248,14 +277,13 @@ Galadriel.
      `AGENTS.md`. Both run on the host against the accepted contents, with
      configuration from the runner's own clone at `main`, never from the agent's
      folder.
-8. If the checks pass and something changed, the runner copies only the accepted
-   file contents into its own clean clone at `main`. It commits there with Git
-   hooks disabled and no configuration taken from the agent's folder, pushes the
-   branch `curator/<YYYY-MM-DD>-<run-id>`, and opens one pull request with the
-   GitHub App. The pull request body lists each flag addressed, the sources cited,
-   and the profile revision. Flags reported `unclear` or `conflict` are not cited;
-   the receipt lists them as needing a human. Nothing the agent wrote is ever
-   executed on the host.
+8. If the checks pass and something changed, the runner sends only the accepted
+   file contents to the [Publisher adapter](#publisher-adapter). It publishes or
+   reconciles the branch `curator/<YYYY-MM-DD>-<run-id>` through the GitHub App.
+   The pull request body cites addressed flags by display link, the sources
+   cited, and the profile revision. Flags reported `unclear` or `conflict` are
+   not cited. The receipt uses Event Keys for flags it addressed and flags
+   needing a human. Nothing the agent wrote is ever executed on the host.
 9. The runner reports the outcome, and Homer appends `curator.run_completed`.
 
 The agent never holds a GitHub token or a Buzz key, and never pushes. A failed check
