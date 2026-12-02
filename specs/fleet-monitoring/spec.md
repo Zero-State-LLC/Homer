@@ -33,6 +33,36 @@ Report to Homer outbound, through Cloudflare Access. Homer never reaches into
 the fleet's network, and nothing in fleet monitoring can change a machine:
 every machine is read through an unprivileged monitoring account.
 
+## Proposed amendment: client-server Homer on AWS (draft)
+
+Not accepted. Applies only if Danny accepts the draft
+[client-server intent](../../docs/intent/client-server-aws.md) and
+ADRs [015](../adr/015-client-server-react-rest.md) to
+[021](../adr/021-mcp-server.md). The accepted text
+below is unchanged until then. O-numbers are the intent's open questions.
+
+- **Intake.** "Intake (`homer-intake`)" stays `homer-intake`, now a Node.js
+  service ([ADR 018](../adr/018-three-services-by-caller.md)).
+  `POST /v1/fleet/report` becomes `POST /v1/fleet-reports` (D30); the Fleet
+  Collector's `intakeUrl` changes to match. The Fleet Report contract
+  (`home.fleet-report/v1`) and the responses are unchanged.
+  "Binds `RUNNER_FLEET` and the Event Ledger" becomes the `homer_intake` role on
+  `fleet.*` and `ledger.*`.
+- **Machine sign-in.** "Through Cloudflare Access", `FLEET_COLLECTOR_AUD` and the
+  Access service token kept in 1Password become a Homer-issued machine token with
+  the `fleet:report` Permission, still kept in 1Password
+  ([ADR 019](../adr/019-identity-and-access-on-aws.md), D27).
+- **Status view.** `/v1/fleet` becomes `GET /api/v1/fleet/status`, and the page
+  `/v1/workspace/fleet` becomes the React page `/fleet`
+  ([ADR 015](../adr/015-client-server-react-rest.md)). Machine fleet setup and
+  Runner fleet become `/admin/machines` and `/admin/runners`. "Behind the
+  existing Access policy" becomes the `fleet:read` Permission (ADR 019).
+- **sparkDash front door (D34).** Both Cloudflare Tunnel with Access and
+  Tailscale Serve stay allowed for now; Badri picks one when the runbook (ZER-83)
+  is built. Tailscale Funnel stays forbidden. With Tailscale Serve, only people
+  on the tailnet can open the sparkDash link on the Machine fleet page.
+- **Alerts to Buzz** run in `homer-jobs` (ADR 018), not a `homer-buzz` Worker.
+
 ## Deployment facts
 
 | Fact | Value |

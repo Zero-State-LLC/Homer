@@ -5,6 +5,30 @@ Extends docs/intent/calendar-runners.md, ADR 002 and specs/runner-controller/spe
 Task scope: admin lifecycle controls and audited safe transitions. Actual native
 installation and automated credential provisioning remain separate live gates.
 
+## Proposed amendment: client-server Homer on AWS (draft)
+
+Not accepted. Applies only if Danny accepts the draft
+[client-server intent](../../docs/intent/client-server-aws.md) and
+ADRs [015](../adr/015-client-server-react-rest.md) to
+[021](../adr/021-mcp-server.md). The accepted text
+below is unchanged until then. O-numbers are the intent's open questions.
+
+- **Decision.** "An outbound HTTPS controller per machine through Cloudflare
+  Access" becomes an outbound HTTPS controller signed in per
+  [ADR 019](../adr/019-identity-and-access-on-aws.md), with a machine token. The optional Tunnel
+  note for private services stays (D34). Everything else in "Decision" is unchanged.
+- **Server.** "One synchronous Durable Object transaction for preconditions,
+  config changes, binding changes and operation append" becomes one PostgreSQL
+  transaction at `SERIALIZABLE` isolation
+  ([ADR 017](../adr/017-postgresql-storage.md)). "No async gap between check and
+  mutation" is kept by doing the check and the change in that one transaction.
+  Immutable operation history is enforced by grants and a trigger.
+- **Routes.** `GET` and `POST /v1/admin/runners/lifecycle?machineId=` become
+  `/api/v1/machines/{id}/lifecycle-operations` on `homer-api`
+  ([API map](../api/README.md)); bodies, revisions and refusals are unchanged.
+  The admin-only rule stays; "same-origin" becomes the CORS allowlist and the
+  `Origin` check on writes (D40).
+
 ## Decision
 
 Use an outbound HTTPS controller per machine through Cloudflare Access. No Tunnel
