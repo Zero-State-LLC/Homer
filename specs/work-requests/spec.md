@@ -12,6 +12,26 @@ Linear Task: ZER-62. The Emitter CLI and its local request store are on `main`
 (`packages/work-request-emitter`). Delivery to GAP (ZER-75) is pending, and
 nothing here is enabled.
 
+## Proposed amendment: client-server Homer on AWS (draft)
+
+Not accepted. Applies only if Danny accepts the draft
+[client-server intent](../../docs/intent/client-server-aws.md) and
+ADRs [015](../adr/015-client-server-react-rest.md) to
+[021](../adr/021-mcp-server.md). The accepted text
+below is unchanged until then. O-numbers are the intent's open questions.
+
+- **Jev stays (D31).** "The risk-tier decision" keeps Jev, called through
+  Cloudflare Workers AI as today or through OpenRouter (`typesafe/jev-1.14`).
+  The policy's `riskDecider` gains a `provider`, `cloudflare` or `openrouter`,
+  beside its `model`. Every rule of that section is unchanged.
+- **Credentials.** Either today's Cloudflare token limited to Workers AI with its
+  account id, or an OpenRouter API key, read from 1Password.
+- **Data handling.** "Cloudflare lists Jev as third-party with zero data
+  retention" covers Cloudflare only. OpenRouter's data handling for Jev is
+  checked and recorded before the `openrouter` provider is enabled.
+- Everything else is unchanged: the emitter runs on a machine and Homer's
+  hosting does not affect it.
+
 ## Scope and boundaries
 
 Homer builds a Work Request from one Source System object, validates it with

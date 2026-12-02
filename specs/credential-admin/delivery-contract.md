@@ -3,6 +3,22 @@
 Status: Task breakdown and testing boundaries accepted by Daniel on November 21, 2026 PT.
 Tasks published to Linear; implementation and release evidence remain separate.
 
+## Proposed amendment: client-server Homer on AWS (draft)
+
+Not accepted. Applies only if Danny accepts the draft
+[client-server intent](../../docs/intent/client-server-aws.md) and
+ADRs [015](../adr/015-client-server-react-rest.md) to
+[021](../adr/021-mcp-server.md). The accepted text
+below is unchanged until then. O-numbers are the intent's open questions.
+
+- "Authenticated Worker HTTP requests" and "Browser journeys against a local
+  Worker with synthetic identities" become requests to `homer-api` and browser
+  journeys against Docker Compose with synthetic identities
+  ([platform migration spec](../platform-migration/spec.md)). The boundaries,
+  what each proves and the rule that browser journeys use real routes are
+  unchanged. "The catalog Worker never gains secret-management access" becomes
+  "`homer-api` never gains secret-management access".
+
 ## Scope and authority
 
 Daniel requested end-to-end continuation of the admin design using the repository's

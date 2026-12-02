@@ -11,6 +11,28 @@ Depends on: [`specs/buzz/spec.md`](../buzz/spec.md) (#49), for contract
 version 2 and Buzz flags; machine enrollment in open pull requests #38 and #39, for
 the host; Langfuse collection in open pull request #30, later, for traces.
 
+## Proposed amendment: client-server Homer on AWS (draft)
+
+Not accepted. Applies only if Danny accepts the draft
+[client-server intent](../../docs/intent/client-server-aws.md) and
+ADRs [015](../adr/015-client-server-react-rest.md) to
+[021](../adr/021-mcp-server.md). The accepted text
+below is unchanged until then. O-numbers are the intent's open questions.
+
+- **Hosting row.** "Runners are local; Cloudflare handles everything else" becomes
+  "Runners are local; AWS handles everything else"
+  ([ADR 016](../adr/016-aws-hosting.md)). Durable Objects become PostgreSQL
+  tables ([ADR 017](../adr/017-postgresql-storage.md)); scheduled work runs in
+  `homer-jobs` ([ADR 018](../adr/018-three-services-by-caller.md)).
+- **Model providers (D33).** The `cloudflare` provider stays, with its
+  `@cf/...` model ids and `CLOUDFLARE_AI_TOKEN`. A new `openrouter` row is
+  added: OpenRouter's OpenAI-compatible endpoint, egress to `openrouter.ai`, and
+  `OPENROUTER_API_KEY` read from 1Password. Harnesses that take an
+  OpenAI-compatible endpoint can use it. The note "Homer's Workers can also call
+  Workers AI through the `AI` binding" becomes "Homer's services call model
+  vendors over HTTPS" (see ADR 004's amendment, D32).
+- **Curator page.** Becomes a React page ([ADR 015](../adr/015-client-server-react-rest.md)).
+
 ## Decisions
 
 | Question | Decision |

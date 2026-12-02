@@ -10,6 +10,21 @@ Decisions: [ADR 008](../adr/008-ci-builds-once.md),
 [ADR 009](../adr/009-docs-only-skips-workspace.md),
 [ADR 010](../adr/010-measured-ci-changes-only.md).
 
+## Proposed amendment: client-server Homer on AWS (draft)
+
+Not accepted. Applies only if Danny accepts the draft
+[client-server intent](../../docs/intent/client-server-aws.md) and
+ADRs [015](../adr/015-client-server-react-rest.md) to
+[021](../adr/021-mcp-server.md). The accepted text
+below is unchanged until then. O-numbers are the intent's open questions.
+
+- "Workers smoke" (requirements and workflows) becomes a smoke test of the three
+  services against a PostgreSQL service container
+  ([platform migration spec](../platform-migration/spec.md), phase P0). The
+  `admin-browser` job runs against Docker Compose.
+- The docs-only classifier, building once, and the measured-change rule
+  (ADRs 008 to 010) are unchanged.
+
 ## Scope
 
 This spec changes how the CI `check` job runs, not what it checks. It covers
