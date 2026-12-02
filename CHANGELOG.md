@@ -145,3 +145,4 @@ All notable changes to Homer are recorded here. Format: [Keep a Changelog](https
 - Poll a read-only readiness route before the smoke check writes synthetic events.
 - Report Source Freshness conflicts and invalid checkpoints; document Projection edge semantics.
 - Refresh merge order and evidence requirements after the Homer rename and branch reconciliation.
+- The versions and deploy checks reject a missing or unreadable contracts directory or table.
