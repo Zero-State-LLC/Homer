@@ -5,6 +5,20 @@ Intent: [Versioning and releases](../../docs/intent/versioning-and-releases.md)
 (accepted by Danny on 2026-11-24, #74).
 Spec: [Versioning and releases](../versioning/spec.md).
 
+## Proposed amendment: client-server Homer on AWS (draft)
+
+Not accepted. Applies only if Danny accepts the draft
+[client-server intent](../../docs/intent/client-server-aws.md) and
+ADRs [015](015-client-server-react-rest.md) to
+[021](021-mcp-server.md). The accepted text
+below is unchanged until then. O-numbers are the intent's open questions.
+
+- Rule 4, "Workers report their version through Cloudflare's version metadata
+  binding", becomes "services report their version from the image and the Build
+  Version, and every deploy leaves a receipt naming the tag, commit and image
+  digests" ([ADR 020](020-versions-and-deploys-on-aws.md)). "Two Workers" becomes
+  "three services". Rules 1 to 3 are unchanged.
+
 ## Context
 
 Homer is one repository of ten private workspace packages and two Workers.
