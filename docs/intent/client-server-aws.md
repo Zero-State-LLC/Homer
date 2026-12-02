@@ -4,6 +4,9 @@ Author: Claude Code for Badri Narayanan
 Date: 2026-11-30
 Status: draft. Proposed by Badri to Danny; not accepted. Nothing in this file
 changes an accepted spec, ADR or intent until Danny accepts it.
+On #129 (2026-12-01), Fry relayed that Danny keeps Homer on Cloudflare; Danny
+has not recorded that here. Status and review:
+[`architecture-review-2026-12-02.md`](../receipts/architecture-review-2026-12-02.md).
 Product: Homer (`Zero-State-LLC/Homer`)
 
 This file is a proto-spec. It comes **before** specify.

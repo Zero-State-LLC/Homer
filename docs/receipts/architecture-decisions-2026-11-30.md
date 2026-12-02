@@ -140,6 +140,9 @@ full context and recommendation for each is in the intent's
 
 ## Not done
 
-- Nothing is merged. The proposal goes to Danny as three stacked docs-only
-  pull requests (D42), each with an acceptance checklist.
+- Nothing was merged on 2026-11-30. The proposal went to Danny as three stacked
+  docs-only pull requests (D42), each with an acceptance checklist. Later status
+  (#129 merged as a draft, #130 replaced by #148, Fry's relay of Danny's
+  Cloudflare decision) is in
+  [`architecture-review-2026-12-02.md`](architecture-review-2026-12-02.md).
 - No code, configuration, CI or deployment guide changed.
