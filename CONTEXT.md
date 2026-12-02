@@ -227,6 +227,9 @@ _Avoid_: build, run (for one attempt)
 **Fleet Collector**:
 The Collector on sparkDash's host that reads sparkDash and the Reachability Checks, and posts a Fleet Report to `homer-intake` every poll. It can change no machine.
 
+**Reachability Check**:
+The Fleet Collector's timed read of one Machine's SSH identification line: a TCP connection to its SSH port, at most one line read, up only when that line starts with `SSH-2.0-`. Nothing is sent: no key, no login, no command. It proves the port answers, never that a login or a service works.
+
 **Fleet Report**:
 The Fleet Collector's report for one poll (`home.fleet-report/v1`): every configured Machine, sparkDash's state, the Collector's own diagnostics, and the oldest machine alert events waiting to be delivered.
 

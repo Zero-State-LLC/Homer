@@ -41,7 +41,7 @@ every machine is read through an unprivileged monitoring account.
 | sparkDash host | Delphi (intent decision). Whether sparkDash runs anywhere today is unknown |
 | sparkDash's published container | `privileged: true`, `network_mode: host`, `pid: host`, read-only `/proc` and `/sys` mounts [verified: `docker-compose.image.yml` at `86f972e`]. Not used as published: see [Read-only machines](#read-only-machines) |
 | Front door to the sparkDash page | Cloudflare Tunnel with Access by default; Tailscale Serve allowed; never Tailscale Funnel (Danny, 2026-11-24) |
-| Homer's intake | Not built. It extends the runner controller protocol from PR #38 (ZER-34), which is not on `main` |
+| Homer's intake | Built: `homer-intake` serves the Fleet Report route and the runner controller's poll and report routes (`packages/intake-worker`). Each environment still needs its Event Ledger binding and a live acceptance receipt: [`docs/deployment/intake.md`](../../docs/deployment/intake.md) |
 | Machine list | The runner fleet configuration (ZER-33), version 2 from ZER-113. See [Machine list](#machine-list) |
 | Machines | The intent's [named machines](../../docs/intent/fleet-monitoring.md#the-named-machines). No inventory exists |
 

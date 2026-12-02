@@ -38,3 +38,15 @@ Danny answered the rest on 2026-11-25; see `grill-2026-11-25.md`.
 
 None. Danny settled the last one on 2026-11-25 (`grill-2026-11-25.md`): a
 recovery seen with metrics off still waits for metrics to return.
+
+## Correction at `fbe8984`
+
+Two rows above no longer match `main`. The dated rows stay as written.
+
+- Knowledge loop and Curator: the host-agnostic Curator core
+  (`packages/curator-runner`) and the Docker host adapter
+  (`packages/curator-host-docker`) are on `main`. Input gathering, the
+  publisher, Qualification, the Curator page, the scheduler and the run claim
+  remain open, and no Curator Run has run on a host.
+- Credential administration: the spec is accepted for slices 1 and 2 as built
+  (ZER-25, ZER-26; ZER-86). Slices 3 to 7 stay proposed.
