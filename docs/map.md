@@ -25,6 +25,8 @@ Accepted without a spec yet: the Work Assignment Router, [`docs/intent/work-assi
 
 Hosting (Danny, 2026-11-23): runners are local, and Cloudflare handles everything else. The merge contract needs a Verdict, and the judge grades a Work Packet built from a Work Request; docs-only pull requests merge on Danny's acceptance. On 2026-11-24 Danny granted an admin bypass. The pull requests merged under it, among them the runner stack (#31 to #46) after a rebase onto `main` and the versioning stream (#76 to #82), are listed in its receipt. The code among them owes after-the-fact Verdicts (ZER-63); see [`docs/receipts/bypass-merges-2026-11-24.md`](receipts/bypass-merges-2026-11-24.md) and, for the merges after midnight UTC, [`docs/receipts/bypass-merges-2026-11-25.md`](receipts/bypass-merges-2026-11-25.md). The foundation intent, [`docs/intent/home-foundation.md`](intent/home-foundation.md), still governs the Event Ledger and Projections (ZER-9). Do not invent a Milestone date; an Unknown Date is a valid answer.
 
+The [workspace dependency and state ownership map](architecture/progress.md) records package boundaries, compatibility decisions and the refactoring task pool.
+
 ## Authority / source order
 
 Use this order, from [`CONTEXT.md`](../CONTEXT.md). It is Authority, not recency:

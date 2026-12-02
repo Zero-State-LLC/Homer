@@ -1,7 +1,13 @@
 import type { JWTVerifyGetKey } from "jose";
 import type { RunnerFleetObject } from "@zs-home/catalog-worker";
 import { validAccessIssuer, verifyWorkloadIdentity } from "@zs-home/catalog-worker/access";
-import { json, readBytes } from "@zs-home/catalog-worker/http";
+import {
+  isCrossOrigin,
+  json,
+  hasJsonContentType,
+  invalidBodyResponse,
+  readJsonBody,
+} from "@zs-home/catalog-worker/http";
 import { machineIdFrom } from "@zs-home/catalog-worker/machine";
 
 /**
@@ -37,8 +43,7 @@ export async function handleControllerRequest(
   const audience = env.RUNNER_CONTROLLER_AUD ?? "";
   if (!validAccessIssuer(issuer) || !audience.trim() || !env.CATALOG_NAME?.trim())
     return json({ error: "access_not_configured" }, 503);
-  const origin = request.headers.get("Origin");
-  if ((origin && origin !== url.origin) || request.headers.get("Sec-Fetch-Site") === "cross-site")
+  if (isCrossOrigin(request, url, "origin-and-fetch-site"))
     return json({ error: "cross_origin_denied" }, 403);
   const token = request.headers.get("Cf-Access-Jwt-Assertion");
   if (!token || token.length > 16384) return json({ error: "unauthorized" }, 401);
@@ -57,19 +62,12 @@ export async function handleControllerRequest(
       const command = await store.controllerPoll(machineId, principal);
       return command ? json(command) : json({ error: "forbidden" }, 403);
     }
-    if (
-      request.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() !==
-      "application/json"
-    )
-      return json({ error: "unsupported_media_type" }, 415);
+    if (!hasJsonContentType(request)) return json({ error: "unsupported_media_type" }, 415);
     let input: unknown;
     try {
-      input = JSON.parse(
-        new TextDecoder("utf-8", { fatal: true }).decode(await readBytes(request, 4096)),
-      );
+      input = await readJsonBody(request, 4096);
     } catch (error) {
-      const large = error instanceof Error && error.message === "body_too_large";
-      return json({ error: large ? "body_too_large" : "invalid_payload" }, large ? 413 : 400);
+      return invalidBodyResponse(error, "invalid_payload");
     }
     const result = await store.controllerReport(machineId, principal, input);
     return typeof result === "string"

@@ -1,4 +1,4 @@
-import { json, readBytes } from "./http.js";
+import { json, readJsonBody } from "./http.js";
 
 export interface DirectoryService {
   fetch(request: Request): Promise<Response>;
@@ -239,11 +239,11 @@ async function load(service: DirectoryService): Promise<Directory> {
           response.headers.get("Content-Type")?.split(";")[0] !== "application/json"
         )
           fail();
-        const bytes = await readBytes(
+        const payload = await readJsonBody(
           new Request("https://credential-directory/read", { method: "POST", body: response.body }),
           1024 * 1024,
         );
-        return parseDirectory(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
+        return parseDirectory(payload);
       })(),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
