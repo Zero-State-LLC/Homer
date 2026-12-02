@@ -3,7 +3,7 @@
 # Compares the snapshot's sha256 with PIN.json, then (when gh can read the
 # private upstream repo) with the upstream file at the pinned commit and at
 # upstream main. Run locally; CI cannot read the private upstream repo.
-# Exit 0: snapshot matches pin and pinned upstream. Exit 1: mismatch.
+# Exit 0: snapshot matches the pin, pinned upstream and upstream main. Exit 1: mismatch.
 # Exit 2: upstream not readable (unchecked - this is not a pass).
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -21,10 +21,11 @@ if ! fetch "$commit"; then
 fi
 [[ "$(sha256sum "$tmp" | cut -d' ' -f1)" == "$want" ]] || { echo "error: upstream at pinned commit differs from snapshot" >&2; exit 1; }
 echo "ok: upstream at $commit matches snapshot"
-if fetch main; then
-  if [[ "$(sha256sum "$tmp" | cut -d' ' -f1)" == "$want" ]]; then
-    echo "ok: upstream main unchanged since the pin"
-  else
-    echo "DRIFT: upstream main changed the schema; review and re-pin in a PR" >&2; exit 1
-  fi
+if ! fetch main; then
+  echo "UNCHECKED: cannot read the schema on $repo main" >&2; exit 2
+fi
+if [[ "$(sha256sum "$tmp" | cut -d' ' -f1)" == "$want" ]]; then
+  echo "ok: upstream main unchanged since the pin"
+else
+  echo "DRIFT: upstream main changed the schema; review and re-pin in a PR" >&2; exit 1
 fi
