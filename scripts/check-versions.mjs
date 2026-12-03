@@ -373,10 +373,14 @@ export function checkContractsTable(rootDir) {
   let text;
   let files;
   try {
-    text = readFileSync(join(rootDir, readme), "utf8");
     files = readdirSync(join(rootDir, CONTRACTS_DIR)).filter((f) => f.endsWith(".schema.json"));
   } catch {
-    return [];
+    return [`${CONTRACTS_DIR}: could not list the contract schemas`];
+  }
+  try {
+    text = readFileSync(join(rootDir, readme), "utf8");
+  } catch {
+    return [`${readme}: could not read the contracts table`];
   }
   const rows = new Map();
   for (const line of text.split(/\r?\n/)) {

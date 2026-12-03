@@ -11,3 +11,4 @@ packages/catalog-worker/src/bindings.d.ts
 
 # Trail-code-generated hook shim.
 .trail/hook.cjs
+addons/swarm-topology/

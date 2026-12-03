@@ -1,5 +1,6 @@
 /* Test adapters intentionally implement async I/O contracts in memory. */
 /* eslint-disable @typescript-eslint/require-await */
+import { validateActivityEvent } from "@zs-home/shared-contracts";
 import { describe, expect, test } from "vitest";
 import {
   checkChanges,
@@ -16,6 +17,8 @@ import {
   type HostAdapter,
   type HostDescription,
   type PublishRequest,
+  type PublishedRun,
+  type PullRequest,
   type SessionSpec,
 } from "../src/index.js";
 
@@ -256,16 +259,19 @@ describe("branches", () => {
 const buzz = "buzz://message?channel=c&id=e1";
 const issue = "https://github.com/Zero-State-LLC/Homer/issues/60";
 const task = "https://linear.app/zer0state/issue/ZER-50";
+const buzzKey = "buzz:knowledge.flagged:c/e1";
+const issueKey = "github:knowledge.flagged:example/repository#60";
+const taskKey = "linear:knowledge.flagged:example-50";
+const buzzFlag = { eventKey: buzzKey, link: buzz, complete: true };
+const issueFlag = { eventKey: issueKey, link: issue, complete: true };
+const taskFlag = { eventKey: taskKey, link: task, complete: true };
 
 function fenced(value: unknown): string {
   return "Done.\n\n```json\n" + JSON.stringify(value) + "\n```\n";
 }
 
 describe("flag reports", () => {
-  const gathered: GatheredFlag[] = [
-    { link: buzz, complete: true },
-    { link: issue, complete: true },
-  ];
+  const gathered: GatheredFlag[] = [buzzFlag, issueFlag];
 
   test("each flag keeps the result the report gives it", () => {
     const report = fenced({
@@ -275,15 +281,15 @@ describe("flag reports", () => {
       ],
     });
     expect(readFlagReport(report, gathered, true)).toEqual([
-      { flag: buzz, result: "addressed" },
-      { flag: issue, result: "conflict" },
+      { eventKey: buzzKey, flag: buzz, result: "addressed" },
+      { eventKey: issueKey, flag: issue, result: "conflict" },
     ]);
   });
 
   test("a missing, malformed or oversized report leaves every flag unclear", () => {
     const unclear = [
-      { flag: buzz, result: "unclear" },
-      { flag: issue, result: "unclear" },
+      { eventKey: buzzKey, flag: buzz, result: "unclear" },
+      { eventKey: issueKey, flag: issue, result: "unclear" },
     ];
     expect(readFlagReport(null, gathered, true)).toEqual(unclear);
     expect(readFlagReport("I fixed everything.", gathered, true)).toEqual(unclear);
@@ -302,12 +308,10 @@ describe("flag reports", () => {
         { flag: task, result: "addressed" },
       ],
     });
-    expect(
-      readFlagReport(report, [...gathered, { link: task + "x", complete: true }], true),
-    ).toEqual([
-      { flag: buzz, result: "unclear" },
-      { flag: issue, result: "unclear" },
-      { flag: task + "x", result: "unclear" },
+    expect(readFlagReport(report, [...gathered, { ...taskFlag, link: task + "x" }], true)).toEqual([
+      { eventKey: buzzKey, flag: buzz, result: "unclear" },
+      { eventKey: issueKey, flag: issue, result: "unclear" },
+      { eventKey: taskKey, flag: task + "x", result: "unclear" },
     ]);
   });
 
@@ -315,11 +319,11 @@ describe("flag reports", () => {
     const first = fenced({ flags: [{ flag: buzz, result: "conflict" }] });
     const last = fenced({ flags: [{ flag: buzz, result: "addressed" }] });
     expect(readFlagReport(first + last, gathered.slice(0, 1), true)).toEqual([
-      { flag: buzz, result: "addressed" },
+      { eventKey: buzzKey, flag: buzz, result: "addressed" },
     ]);
     const bare = JSON.stringify({ flags: [{ flag: buzz, result: "addressed" }] });
     expect(readFlagReport(bare, gathered.slice(0, 1), true)).toEqual([
-      { flag: buzz, result: "addressed" },
+      { eventKey: buzzKey, flag: buzz, result: "addressed" },
     ]);
   });
 
@@ -331,21 +335,12 @@ describe("flag reports", () => {
       ],
     });
     expect(readFlagReport(report, gathered, false)).toEqual([
-      { flag: buzz, result: "unclear" },
-      { flag: issue, result: "unclear" },
+      { eventKey: buzzKey, flag: buzz, result: "unclear" },
+      { eventKey: issueKey, flag: issue, result: "unclear" },
     ]);
-    expect(
-      readFlagReport(
-        report,
-        [
-          { link: buzz, complete: true },
-          { link: issue, complete: false },
-        ],
-        true,
-      ),
-    ).toEqual([
-      { flag: buzz, result: "addressed" },
-      { flag: issue, result: "unclear" },
+    expect(readFlagReport(report, [buzzFlag, { ...issueFlag, complete: false }], true)).toEqual([
+      { eventKey: buzzKey, flag: buzz, result: "addressed" },
+      { eventKey: issueKey, flag: issue, result: "unclear" },
     ]);
   });
 });
@@ -367,6 +362,7 @@ function harness(options: {
   files?: Record<string, string>;
   validation?: ContentFailure[] | "throw";
   publish?: "ok" | "throw";
+  findByBranch?: (branch: string) => PublishedRun | null;
   cleanup?: "ok" | "throw";
 }): Harness {
   const calls: string[] = [];
@@ -374,7 +370,7 @@ function harness(options: {
   const sessions: SessionSpec[] = [];
   const validated: string[][] = [];
   const workspace = { id: "w1", root: "/workspace", inputsRoot: "/inputs" };
-  const flags = options.flags ?? [{ link: buzz, complete: true }];
+  const flags = options.flags ?? [buzzFlag];
   const report =
     options.report === undefined
       ? fenced({ flags: flags.map((f) => ({ flag: f.link, result: "addressed" })) })
@@ -426,11 +422,19 @@ function harness(options: {
       },
     },
     publisher: {
-      publish: async (request: PublishRequest) => {
+      findByBranch: async (branch: string) => {
+        calls.push("findByBranch");
+        return options.findByBranch?.(branch) ?? null;
+      },
+      publish: async (request: PublishRequest): Promise<PullRequest> => {
         calls.push("publish");
         published.push(request);
         if (options.publish === "throw") throw new Error("token detail");
-        return { number: 51, url: "https://github.com/Zero-State-LLC/Homer/pull/51" };
+        return {
+          number: 51,
+          url: "https://github.com/Zero-State-LLC/Homer/pull/51",
+          state: "open",
+        };
       },
     },
   };
@@ -450,7 +454,7 @@ describe("a curator run", () => {
       session: "completed",
       cleanup: "ok",
       provider: "cloudflare",
-      addressed: [buzz],
+      addressed: [buzzKey],
       needsHuman: [],
     });
     expect(h.validated).toEqual([["CONTEXT.md"]]);
@@ -459,21 +463,18 @@ describe("a curator run", () => {
         branch: "curator/2026-11-23-nightly",
         files: [{ path: "CONTEXT.md", contents: "# Glossary\n" }],
         flags: [buzz],
+        addressedEventKeys: [buzzKey],
         profileRevision: 7,
       },
     ]);
-    expect(h.calls.slice(-3)).toEqual(["validate", "publish", "cleanup"]);
+    expect(h.calls.slice(-4)).toEqual(["validate", "findByBranch", "publish", "cleanup"]);
     expect(receiptSubject(receipt)).toBe("Curator run opened a pull request");
   });
 
   test("the pull request cites only addressed flags; the rest need a human", async () => {
     const h = harness({
       ...oneFile,
-      flags: [
-        { link: buzz, complete: true },
-        { link: issue, complete: true },
-        { link: task, complete: false },
-      ],
+      flags: [buzzFlag, issueFlag, { ...taskFlag, complete: false }],
       report: fenced({
         flags: [
           { flag: buzz, result: "addressed" },
@@ -485,13 +486,218 @@ describe("a curator run", () => {
     const receipt = await runCurator(h.deps, request);
     expect(receipt).toMatchObject({
       outcome: "opened_pull_request",
-      addressed: [buzz],
+      addressed: [buzzKey],
       needsHuman: [
-        { flag: issue, result: "conflict" },
-        { flag: task, result: "unclear" },
+        { flag: issueKey, result: "conflict" },
+        { flag: taskKey, result: "unclear" },
       ],
     });
     expect(h.published[0]?.flags).toEqual([buzz]);
+    expect(h.published[0]?.addressedEventKeys).toEqual([buzzKey]);
+  });
+
+  test("completion events keep the Event Key when the display link changes", async () => {
+    for (const link of [
+      "https://tracker.example.test/flag/old-title",
+      "https://tracker.example.test/flag/new-title",
+    ]) {
+      const h = harness({
+        ...oneFile,
+        flags: [{ ...taskFlag, link }, issueFlag],
+        report: fenced({
+          flags: [
+            { flag: link, result: "addressed" },
+            { flag: issue, result: "conflict" },
+          ],
+        }),
+      });
+      const receipt = await runCurator(h.deps, request);
+      expect(receipt.addressed).toEqual([taskKey]);
+      expect(receipt.needsHuman).toEqual([{ flag: issueKey, result: "conflict" }]);
+      expect(h.published[0]?.flags).toEqual([link]);
+
+      const completion = validateActivityEvent({
+        contract: "home.activity-event/v2",
+        eventKey: "homer:curator.run_completed:nightly",
+        kind: "curator.run_completed",
+        occurredAt: "2026-11-23T10:31:00Z",
+        actor: { sourceAccount: "homer:curator" },
+        subject: receiptSubject(receipt),
+        provenance: {
+          sourceSystem: "homer",
+          sourceObjectId: "nightly",
+          sourceUrl: "https://runner.example.test/runs/nightly",
+          collector: "curator-runner",
+          collectorVersion: "fixture",
+          collectedAt: "2026-11-23T10:31:05Z",
+        },
+        data: { addressedFlags: receipt.addressed, needsHuman: receipt.needsHuman },
+      });
+      expect(completion.ok ? [] : completion.errors).toEqual([]);
+    }
+  });
+
+  test("a display link shared by multiple Event Keys cannot address either flag", async () => {
+    const h = harness({ ...oneFile, flags: [buzzFlag, { ...issueFlag, link: buzz }] });
+    const receipt = await runCurator(h.deps, request);
+    expect(receipt.addressed).toEqual([]);
+    expect(receipt.needsHuman).toEqual([
+      { flag: buzzKey, result: "unclear" },
+      { flag: issueKey, result: "unclear" },
+    ]);
+    expect(h.published[0]?.flags).toEqual([]);
+  });
+
+  test.each(["https://tracker.example.test/flag", buzzKey, [buzzKey] as unknown as string])(
+    "refuses invalid or duplicate gathered Event Keys",
+    async (eventKey) => {
+      const h = harness({ ...oneFile, flags: [buzzFlag, { ...issueFlag, eventKey }] });
+      expect(await runCurator(h.deps, request)).toMatchObject({
+        outcome: "failed",
+        code: "inputs_failed",
+      });
+      expect(h.calls).toEqual(["describe", "gather"]);
+    },
+  );
+
+  const existingRun: PublishedRun = {
+    files: [{ path: "CONTEXT.md", contents: "# Glossary\n" }],
+    flags: [buzz],
+    addressedEventKeys: [buzzKey],
+    profileRevision: profile.revision,
+    pullRequest: { number: 43, url: "https://git.example.test/repository/pull/43", state: "open" },
+  };
+
+  test("reconciles a lost publish acknowledgement and reuses the original PR on retry", async () => {
+    const branches: string[] = [];
+    let opened: PublishedRun | null = null;
+    const findByBranch = (branch: string) => {
+      branches.push(branch);
+      return opened;
+    };
+    const h = harness({ ...oneFile, findByBranch });
+    h.deps.publisher.publish = async (publication) => {
+      h.published.push(publication);
+      opened = existingRun;
+      throw new Error("acknowledgement lost");
+    };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(await runCurator(h.deps, request)).toMatchObject({
+        outcome: "opened_pull_request",
+        addressed: [buzzKey],
+        pullRequest: existingRun.pullRequest,
+        cleanup: "ok",
+      });
+    }
+    expect(h.published).toHaveLength(1);
+    expect(branches).toEqual(Array.from({ length: 3 }, () => "curator/2026-11-23-nightly"));
+  });
+
+  test("refuses to reuse a pull request when the same display link has a new Event Key", async () => {
+    const original = harness({ ...oneFile, flags: [buzzFlag, issueFlag] });
+    const firstReceipt = await runCurator(original.deps, request);
+    const [publication] = original.published;
+    const pullRequest = firstReceipt.pullRequest;
+    expect(firstReceipt.addressed).toEqual([buzzKey, issueKey]);
+    if (!publication || !pullRequest) throw new Error("expected the original publication");
+
+    const retry = harness({
+      ...oneFile,
+      flags: [{ ...buzzFlag, eventKey: "buzz:knowledge.flagged:c/replacement" }, issueFlag],
+      findByBranch: () => ({ ...publication, pullRequest }),
+    });
+    const receipt = await runCurator(retry.deps, request);
+    expect(receipt).toMatchObject({ outcome: "failed", code: "publish_failed", addressed: [] });
+    expect(receipt).not.toHaveProperty("pullRequest");
+    expect(retry.published).toEqual([]);
+  });
+
+  test("reuses exact Event Key membership regardless of metadata order", async () => {
+    const h = harness({
+      ...oneFile,
+      flags: [buzzFlag, issueFlag],
+      findByBranch: () => ({
+        ...existingRun,
+        flags: [buzz, issue],
+        addressedEventKeys: [issueKey, buzzKey],
+      }),
+    });
+    expect(await runCurator(h.deps, request)).toMatchObject({
+      outcome: "opened_pull_request",
+      addressed: [buzzKey, issueKey],
+      pullRequest: existingRun.pullRequest,
+    });
+    expect(h.published).toEqual([]);
+  });
+
+  test("refuses a publication without Event Key evidence even when no flags were addressed", async () => {
+    const found = { ...existingRun, flags: [] };
+    Reflect.deleteProperty(found, "addressedEventKeys");
+    const h = harness({ ...oneFile, flags: [], findByBranch: () => found });
+    expect(await runCurator(h.deps, request)).toMatchObject({
+      outcome: "failed",
+      code: "publish_failed",
+      addressed: [],
+    });
+    expect(h.published).toEqual([]);
+  });
+
+  test.each([
+    ["file content", { files: [{ path: "CONTEXT.md", contents: "# Different\n" }] }],
+    ["flag links", { flags: [] }],
+    ["profile revision", { profileRevision: profile.revision + 1 }],
+  ] as const)("refuses a run branch with mismatched %s", async (_field, mismatch) => {
+    const h = harness({ ...oneFile, findByBranch: () => ({ ...existingRun, ...mismatch }) });
+    expect(await runCurator(h.deps, request)).toMatchObject({
+      outcome: "failed",
+      code: "publish_failed",
+      addressed: [],
+      cleanup: "ok",
+    });
+    expect(h.published).toEqual([]);
+  });
+
+  test("refuses a matching run branch whose pull request closed unmerged", async () => {
+    const h = harness({
+      ...oneFile,
+      findByBranch: () => ({
+        ...existingRun,
+        pullRequest: { ...existingRun.pullRequest, state: "closed" },
+      }),
+    });
+    const receipt = await runCurator(h.deps, request);
+    expect(receipt).toMatchObject({
+      outcome: "failed",
+      code: "publish_failed",
+      addressed: [],
+      cleanup: "ok",
+    });
+    expect(receipt).not.toHaveProperty("pullRequest");
+    expect(h.published).toEqual([]);
+  });
+
+  test("reuses a matching merged pull request", async () => {
+    const pullRequest = { ...existingRun.pullRequest, state: "merged" } as const;
+    const h = harness({ ...oneFile, findByBranch: () => ({ ...existingRun, pullRequest }) });
+    expect(await runCurator(h.deps, request)).toMatchObject({
+      outcome: "opened_pull_request",
+      addressed: [buzzKey],
+      pullRequest,
+    });
+    expect(h.published).toEqual([]);
+  });
+
+  test("an uncertain branch lookup prevents publishing", async () => {
+    const h = harness({
+      ...oneFile,
+      findByBranch: () => {
+        throw new Error("lookup failed");
+      },
+    });
+    const receipt = await runCurator(h.deps, request);
+    expect(receipt).toMatchObject({ outcome: "failed", code: "publish_failed", cleanup: "ok" });
+    expect(JSON.stringify(receipt)).not.toContain("lookup failed");
+    expect(h.published).toEqual([]);
   });
 
   test("the session gets the provider, instructions, time limit and the core's policy", async () => {
@@ -587,7 +793,7 @@ describe("a curator run", () => {
       outcome: "nothing_to_change",
       cleanup: "ok",
       addressed: [],
-      needsHuman: [{ flag: buzz, result: "unclear" }],
+      needsHuman: [{ flag: buzzKey, result: "unclear" }],
     });
     expect(receiptSubject(receipt)).toBe("Curator run found nothing to change");
     expect(h.published).toEqual([]);
@@ -605,7 +811,7 @@ describe("a curator run", () => {
       outcome: "opened_pull_request",
       session: "timed_out",
       addressed: [],
-      needsHuman: [{ flag: buzz, result: "unclear" }],
+      needsHuman: [{ flag: buzzKey, result: "unclear" }],
     });
     expect(h.published[0]?.flags).toEqual([]);
   });

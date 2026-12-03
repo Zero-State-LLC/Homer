@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src &#x27;none&#x27;; connect-src &#x27;none&#x27;; img-src &#x27;none&#x27;; font-src &#x27;none&#x27;; object-src &#x27;none&#x27;; base-uri &#x27;none&#x27;; form-action &#x27;none&#x27;; script-src &#x27;self&#x27;; style-src &#x27;self&#x27;">
+<meta name="swarm-response-csp" content="default-src &#x27;none&#x27;; connect-src &#x27;none&#x27;; img-src &#x27;none&#x27;; font-src &#x27;none&#x27;; object-src &#x27;none&#x27;; base-uri &#x27;none&#x27;; form-action &#x27;none&#x27;; frame-ancestors &#x27;none&#x27;; script-src &#x27;self&#x27;; style-src &#x27;self&#x27;">
+<title>The Swarm</title><link rel="stylesheet" href="css/swarm.css"></head>
+<body>
+<header id="header">
+  <h1>LIVING CONSTELLATION</h1>
+  <div class="hud-segment">
+    <label><span class="sr">Profile</span><select id="profile" aria-label="Profile"><option value="the-swarm">The Swarm</option></select></label>
+    <label><span class="sr">Search</span><input id="search" type="search" maxlength="80" placeholder="Search nodes…" aria-label="Search"></label>
+    <label><span class="sr">Sector</span><select id="sector" aria-label="Sector"><option value="">All sectors</option></select></label>
+    <label><span class="sr">Preset</span><select id="preset" aria-label="Preset"></select></label>
+  </div>
+  <div class="hud-segment">
+    <button id="demo-toggle" type="button" aria-pressed="true" class="violet-btn">DEMO FLOW</button>
+    <button id="burst" type="button" class="burst-btn" aria-label="Simulate Work Burst" title="Simulate Work Burst">Sim Burst</button>
+    <button id="attack-btn" type="button" class="attack-btn" aria-label="Simulate Attack" title="Simulate Attack">Sim Attack</button>
+    <button id="raid-btn" type="button" class="attack-btn" aria-label="Swarm Raid (12+)" title="Swarm Raid (12+)">Raid 12+</button>
+  </div>
+  <div class="hud-segment">
+    <button id="mode" type="button">3D</button>
+    <button id="motion" type="button" aria-pressed="false">Pause Motion</button>
+    <button id="labels-toggle" type="button" aria-pressed="true" aria-keyshortcuts="L">Labels: On</button>
+    <button id="reset-view" type="button" aria-keyshortcuts="R">Reset View</button>
+    <button id="index-toggle" type="button" aria-expanded="false" aria-controls="index">Index</button>
+  </div>
+  <div class="hud-segment">
+    <button id="console-toggle" type="button" aria-expanded="false" aria-controls="console">Command Center ▲</button>
+    <details id="more"><summary>More</summary><div class="more-menu hud-frame">
+      <label>Domain <select id="domain"><option value="">All domains</option></select></label>
+      <button id="autopilot" type="button" aria-pressed="true">Autopilot</button>
+      <button id="boundaries-toggle" type="button" aria-pressed="false">Boundaries: Off</button>
+      <button id="spotlight" type="button" aria-pressed="false">Spotlight</button>
+      <button id="refresh" type="button">Refresh</button>
+      <label><input id="live" type="checkbox" checked> Live updates</label>
+      <button id="space-fx-toggle" type="button" aria-pressed="true">Space FX: On</button>
+    </div></details>
+    <button id="zen-toggle" type="button" aria-keyshortcuts="Z" aria-pressed="false">Zen</button>
+  </div>
+  <button id="header-min" class="hud-action" type="button" aria-controls="header" aria-label="Minimize menu" title="Minimize menu">—</button>
+</header>
+<button id="header-restore" class="hud-restore hud-action" type="button" aria-controls="header" aria-label="Restore menu" title="Restore menu" hidden>+ Menu</button>
+<button id="zen-restore" class="hud-restore hud-action" type="button" aria-controls="header pipeline" aria-label="Restore HUD" aria-keyshortcuts="Z" hidden>+ HUD (Z)</button>
+<main>
+  <section id="graph" tabindex="0" aria-label="Constellation graph">
+    <svg id="plain-sky" aria-hidden="true" hidden></svg>
+    <canvas id="canvas" hidden aria-label="3D constellation"></canvas>
+    <svg id="diagram" role="group" aria-label="Plain constellation"></svg>
+    <svg id="labels" hidden aria-hidden="true"></svg>
+    <svg id="defense-fx" aria-hidden="true" hidden></svg>
+  </section>
+  <div id="overlay">
+    <output id="threat-status" role="status" hidden></output>
+    <output id="demo-badge" class="demo-on">DEMO FLOW · simulated activity</output>
+    <output id="scene-status" role="status"><span id="scene-message">Loading The Swarm</span> · <span id="source-badge" data-source-badge="staged_demo">STAGED DEMO</span></output>
+    <output id="tour-status"></output>
+    <button id="overlay-min" class="hud-action" type="button" aria-controls="overlay" aria-label="Minimize status labels" title="Minimize status labels">—</button>
+  </div>
+  <div id="map-frame" class="hud-frame" role="group" aria-label="Map">
+    <svg id="minimap" viewBox="0 0 168 168" aria-hidden="true"></svg>
+    <button id="map-min" class="hud-action" type="button" aria-controls="map-frame" aria-label="Minimize map" title="Minimize map">—</button>
+  </div>
+  <aside id="index" aria-label="Constellation index" hidden>
+    <div class="section-heading"><strong>Nodes &amp; Boundaries</strong><output id="count"></output>
+      <button id="index-close" class="hud-action" type="button" aria-controls="index" aria-label="Minimize index" title="Minimize index">—</button></div>
+    <div id="entries"></div>
+  </aside>
+  <aside id="inspector" aria-label="Inspector" hidden>
+    <div class="section-heading"><strong>Inspector</strong><button id="inspector-close" class="hud-action" type="button" aria-controls="inspector" aria-label="Minimize inspector" title="Minimize inspector">—</button></div>
+    <div id="inspector-content"></div>
+    <div class="inspector-actions">
+      <button id="pin" type="button">Pin directed trace</button>
+      <button id="focus-sector" type="button">Focus Sector</button>
+      <button id="inspector-reset" type="button">Reset View</button>
+    </div>
+    <output id="trace-status"></output>
+  </aside>
+  <aside id="console" class="hud-frame" aria-label="Mission Command Center" hidden inert>
+    <div class="cmd-header">
+      <div class="cmd-title-group">
+        <strong>MISSION COMMAND CENTER</strong>
+        <div id="console-kpis" class="cmd-kpis"></div>
+        <div id="feed-sources" class="cmd-kpis" aria-label="Telemetry sources"></div>
+      </div>
+      <div class="cmd-controls">
+        <div id="console-tabs" class="cmd-tabs" role="tablist" aria-label="Command Center sections"></div>
+        <button id="console-expand" class="hud-action" type="button" aria-controls="console" aria-label="Maximize Command Center" title="Maximize Command Center" aria-pressed="false">Maximize ⤢</button>
+        <button id="console-close" class="hud-action" type="button" aria-controls="console" aria-label="Minimize Command Center" title="Minimize Command Center">—</button>
+      </div>
+    </div>
+    <div class="cmd-body">
+      <div id="console-content"></div>
+      <div id="console-detail" class="hud-frame"></div>
+    </div>
+  </aside>
+</main>
+<div id="hud-dock">
+  <div id="hud-restore-tray" role="group" aria-label="Minimized panels" hidden>
+    <button id="index-restore" class="hud-restore hud-action" type="button" aria-controls="index" aria-label="Restore index" title="Restore index" hidden>+ Index</button>
+    <button id="inspector-restore" class="hud-restore hud-action" type="button" aria-controls="inspector" aria-label="Restore inspector" title="Restore inspector" hidden>+ Inspector</button>
+    <button id="map-restore" class="hud-restore hud-action" type="button" aria-controls="map-frame" aria-label="Restore map" title="Restore map" hidden>+ Map</button>
+    <button id="overlay-restore" class="hud-restore hud-action" type="button" aria-controls="overlay" aria-label="Restore status labels" title="Restore status labels" hidden>+ Labels</button>
+    <button id="console-restore" class="hud-restore hud-action" type="button" aria-controls="console" aria-label="Restore Command Center" title="Restore Command Center" hidden>+ Command Center</button>
+  </div>
+  <button id="pipeline-restore" class="hud-restore hud-action" type="button" aria-controls="pipeline" aria-label="Restore status bar" title="Restore status bar" hidden>+ Status</button>
+</div>
+<footer id="pipeline" aria-label="Activity pipeline">
+  <button id="ticker-expand" type="button" aria-expanded="false" aria-controls="console">Pipeline</button>
+  <button id="ticker-collapse" type="button" aria-expanded="false" aria-controls="console">Command Center ▲</button>
+  <button id="pipeline-min" class="hud-action" type="button" aria-controls="pipeline" aria-label="Minimize status bar" title="Minimize status bar">—</button>
+</footer>
+<script src="js/three.bundle.min.js"></script>
+<script src="js/swarm-engine.js"></script>
+<script src="js/swarm-api.js"></script>
+</body></html>

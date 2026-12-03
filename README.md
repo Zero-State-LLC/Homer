@@ -21,15 +21,17 @@ source migration plan. The live Control Room has not been cut over to Homer.
 | Component | Responsibility |
 | --- | --- |
 | [catalog-worker](packages/catalog-worker/) | `homer-catalog`, for people: catalog API, durable mapping revisions, admin and fleet pages, enrollment; deployment configuration required |
-| [intake-worker](packages/intake-worker/) | `homer-intake`, for machines: signed GitHub webhook, job evidence and the runner controller protocol; deployment configuration required |
+| [intake-worker](packages/intake-worker/) | `homer-intake`, for machines: signed GitHub webhook, job evidence, the runner controller protocol and Fleet Reports; deployment configuration required |
 | [buzz-collector](packages/buzz-collector/) | Pure mapping of signed Buzz channel messages and Knowledge Flags to Activity Events; signature verification is passed in, transport pending |
-| [fleet-collector](packages/fleet-collector/) | Reads sparkDash and SSH reachability, queues events on disk and sends Fleet Reports to intake. See the [fleet monitoring runbook](docs/deployment/fleet-monitoring.md) for host qualification |
+| [fleet-collector](packages/fleet-collector/) | The Fleet Collector: a CLI that polls sparkDash and runs Reachability Checks, keeps its event queue on disk, and posts each Fleet Report to `homer-intake` over HTTPS; host service and first live receipt pending. See the [fleet monitoring runbook](docs/deployment/fleet-monitoring.md) for host qualification |
 | [github-sync](packages/github-sync/) | Runtime repository catalog and safe merged-PR mapping; live deployment and recovery pending |
 | [shared-contracts](packages/shared-contracts/) | Versioned Activity Event, Work Request and Factory Event validation; generated Workers-safe Activity Event validator |
 | [event-ledger](packages/event-ledger/) | Durable Object storage, atomic append, Duplicate/Conflict detection, Corrections, digest verification and replay |
 | [projections](packages/projections/) | Day/week/month calendar, Actor/Project filters, Milestones, evidence-linked Actual Dates, Blockers and Source Freshness |
 | [curator-runner](packages/curator-runner/) | Host-agnostic knowledge-loop curator core: host compatibility, agent permissions, change checks, flag reports and run receipts |
 | [curator-host-docker](packages/curator-host-docker/) | Docker host adapter for the curator, on Linux or WSL2: locked-down container, egress allowlist proxy, ACP client and change listing; not yet run on a host |
+| [runner-controller](packages/runner-controller/) | Portable reconciliation core of the runner controller protocol: checks machine and revision, closes job admission, stops only when idle, and keeps an outbox until a matching receipt; native host service adapters and live enrollment pending |
+| [work-request-emitter](packages/work-request-emitter/) | The Emitter's CLI: builds, validates and records one Work Request per source in a local request store, with Work Packet and Verdict-comment commands; delivery to GAP pending |
 | [agent-context](https://github.com/Zero-State-LLC/agent-context) | Shared instructions consumed through a verified Context Pin |
 | [software-factory](https://github.com/Zero-State-LLC/software-factory) | Work Packets and independent Verdicts, integrated through contracts |
 | [Control Room](https://zero-state-control.sleek-park-3366.chatgpt.site) | Existing live coordination surface and Work Session Authority |
