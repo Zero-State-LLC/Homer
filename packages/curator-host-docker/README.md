@@ -85,7 +85,9 @@ For each run with accepted changes, it:
    `bash` only if the hash matches the pin. Exit 1 reports an `agents_md` failure.
 6. Removes the folder, whatever happened.
 
-A pin mismatch, a missing script, a failed `git show`, or any other exit code
+Each program has a time limit: 30 s for `git show` and the script, 60 s for each
+lint. One call takes at most 50 files. More files, a pin mismatch, a missing
+script, a failed `git show`, a program killed at its limit, or any other exit code
 throws, and the core records `validation_failed`. Install both tools as the
 [curator host runbook](../../docs/deployment/curator-host.md) says; neither is an
 npm dependency of Homer.

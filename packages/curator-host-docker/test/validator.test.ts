@@ -13,6 +13,7 @@ import { join, relative } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import {
   HostContentValidator,
+  MAX_VALIDATED_FILES,
   type ContentValidatorConfig,
   type ProcessResult,
   type Processes,
@@ -34,6 +35,7 @@ interface Call {
   command: string;
   args: readonly string[];
   cwd: string | undefined;
+  timeoutMs: number | undefined;
   /** For markdownlint-cli2: the configuration it was given and the files in its folder. */
   config?: string;
   folder?: string[];
@@ -77,7 +79,7 @@ function fakeProcesses(lintCommand: string, fakes: Fakes = {}) {
   const calls: Call[] = [];
   const processes: Processes = {
     async run(command, args, options: RunOptions = {}): Promise<ProcessResult> {
-      const call: Call = { command, args, cwd: options.cwd };
+      const call: Call = { command, args, cwd: options.cwd, timeoutMs: options.timeoutMs };
       calls.push(call);
       const exit = (code: number, stdout = "") => ({ code, stdout, stderr: "" });
       if (command === "git") {
@@ -197,14 +199,43 @@ describe("the host content validator", () => {
     expect(s.calls.find((c) => c.command === "bash")?.script).toBe(SCRIPT);
   });
 
-  test.each<[string, Fakes, AcceptedFile]>([
-    ["git show fails", { git: 128 }, context],
-    ["markdownlint-cli2 exits 2", {}, { ...context, contents: "crash\n" }],
-    ["markdownlint-cli2 is killed", { lintCrash: -1 }, { ...context, contents: "crash\n" }],
-    ["the AGENTS.md check exits 2", { agentsFail: 2 }, { ...agents, contents: "# A\n" }],
-  ])("a tool error throws: %s", async (_name, fakes, file) => {
+  test.each<[string, Fakes, AcceptedFile, RegExp]>([
+    ["git show fails", { git: 128 }, context, /git show .* failed/],
+    [
+      "markdownlint-cli2 exits 2",
+      {},
+      { ...context, contents: "crash\n" },
+      /markdownlint-cli2 exited 2/,
+    ],
+    [
+      "markdownlint-cli2 is killed at its time limit",
+      { lintCrash: -1 },
+      { ...context, contents: "crash\n" },
+      /markdownlint-cli2 exited -1/,
+    ],
+    [
+      "the AGENTS.md check exits 2",
+      { agentsFail: 2 },
+      { ...agents, contents: "# A\n" },
+      /check-agents-md.sh exited 2/,
+    ],
+  ])("a tool error throws with its exit code: %s", async (_name, fakes, file, message) => {
     const s = await setup(fakes);
-    await expect(s.validator.validate([file])).rejects.toThrow();
+    await expect(s.validator.validate([file])).rejects.toThrow(message);
+  });
+
+  test(`more than ${MAX_VALIDATED_FILES} files throw before anything runs`, async () => {
+    const s = await setup();
+    const many = (count: number) =>
+      Array.from({ length: count }, (_, i) => ({
+        path: `docs/agents/f${i}.md`,
+        contents: "# F\n",
+      }));
+    await expect(s.validator.validate(many(MAX_VALIDATED_FILES + 1))).rejects.toThrow(
+      "too many files",
+    );
+    expect(s.calls).toEqual([]);
+    expect(await s.validator.validate(many(MAX_VALIDATED_FILES))).toEqual([]);
   });
 
   test.each([
@@ -260,13 +291,18 @@ describe("the host content validator", () => {
         `origin/main:${path}`,
       ],
       cwd: undefined,
+      timeoutMs: 30_000,
     });
     const lint = (path: string) => ({
       command: s.config.markdownlintCommand,
       args: ["--config", join(dir, "trusted", ".markdownlint-cli2.yaml"), path],
       cwd: join(dir, "content"),
+      timeoutMs: 60_000,
     });
-    expect(s.calls.map(({ command, args, cwd }) => ({ command, args, cwd }))).toEqual([
+    // Every program has a time limit, so a hung tool cannot block later runs.
+    expect(
+      s.calls.map(({ command, args, cwd, timeoutMs }) => ({ command, args, cwd, timeoutMs })),
+    ).toEqual([
       git(".markdownlint-cli2.yaml"),
       git("agent-context.pin.json"),
       lint("docs/agents/buzz.md"),
@@ -275,6 +311,7 @@ describe("the host content validator", () => {
         command: "bash",
         args: [join(dir, "trusted", "check-agents-md.sh"), join(dir, "content", "AGENTS.md")],
         cwd: undefined,
+        timeoutMs: 30_000,
       },
     ]);
     expect(relative(s.config.workRoot, dir)).toMatch(/^validate-/);

@@ -28,6 +28,17 @@ export const CONTEXT_PIN = "agent-context.pin.json";
 /** The pin entry whose hash the host's `check-agents-md.sh` must match. */
 export const PINNED_AGENTS_MD_CHECK = "scripts/check-agents-md.sh";
 
+/**
+ * Files checked in one call. Each starts its own lint run, and the core counts an empty added
+ * file as 0 changed lines, so without a cap an agent could queue thousands of runs.
+ */
+export const MAX_VALIDATED_FILES = 50;
+
+/** Time limits, so a hung tool cannot block this run and every later one. */
+const GIT_TIMEOUT_MS = 30_000;
+const LINT_TIMEOUT_MS = 60_000;
+const SCRIPT_TIMEOUT_MS = 30_000;
+
 /** The core's rule, repeated so this validator cannot be misused on its own: plain ASCII names. */
 const SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const SHA256 = /^[0-9a-f]{64}$/;
@@ -91,14 +102,18 @@ export class HostContentValidator implements ContentValidator {
   }
 
   private async atMain(path: string): Promise<string> {
-    const result = await this.processes.run("git", [
-      "-C",
-      this.config.runnerClone,
-      "-c",
-      "core.hooksPath=/dev/null",
-      "show",
-      `origin/main:${path}`,
-    ]);
+    const result = await this.processes.run(
+      "git",
+      [
+        "-C",
+        this.config.runnerClone,
+        "-c",
+        "core.hooksPath=/dev/null",
+        "show",
+        `origin/main:${path}`,
+      ],
+      { timeoutMs: GIT_TIMEOUT_MS },
+    );
     if (result.code !== 0) throw new Error(`git show ${path} failed`);
     return result.stdout;
   }
@@ -112,6 +127,7 @@ export class HostContentValidator implements ContentValidator {
   }
 
   async validate(files: readonly AcceptedFile[]): Promise<readonly ContentFailure[]> {
+    if (files.length > MAX_VALIDATED_FILES) throw new Error("too many files");
     requireSafePaths(files);
     const lintConfig = await this.atMain(MARKDOWNLINT_CONFIG);
     const pinJson = await this.atMain(CONTEXT_PIN);
@@ -138,16 +154,20 @@ export class HostContentValidator implements ContentValidator {
         const lint = await this.processes.run(
           this.config.markdownlintCommand,
           ["--config", configPath, path],
-          { cwd: content },
+          { cwd: content, timeoutMs: LINT_TIMEOUT_MS },
         );
+        // The exit code first, so a tool that could not decide reports its code.
+        const clean = passed("markdownlint-cli2", lint.code);
         if (!LINTED_ONE_FILE.test(lint.stdout)) throw new Error("markdownlint-cli2 skipped a file");
-        if (!passed("markdownlint-cli2", lint.code)) failures.push({ path, check: "markdownlint" });
+        if (!clean) failures.push({ path, check: "markdownlint" });
       }
 
       if (files.some(({ path }) => path === "AGENTS.md")) {
         const script = join(trusted, "check-agents-md.sh");
         await writeFile(script, await this.pinnedScript(pinJson), { mode: 0o400 });
-        const check = await this.processes.run("bash", [script, join(content, "AGENTS.md")]);
+        const check = await this.processes.run("bash", [script, join(content, "AGENTS.md")], {
+          timeoutMs: SCRIPT_TIMEOUT_MS,
+        });
         if (!passed("check-agents-md.sh", check.code)) {
           failures.push({ path: "AGENTS.md", check: "agents_md" });
         }
