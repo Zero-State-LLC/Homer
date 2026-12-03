@@ -74,8 +74,11 @@ const LINTED = [
   "",
 ].join("\n");
 
-/** Fake git, markdownlint-cli2 and bash. A file holding `bad lint` fails markdownlint. */
-function fakeProcesses(lintCommand: string, fakes: Fakes = {}) {
+/**
+ * Fake git, markdownlint-cli2 (run as Node plus its script) and bash. A file holding `bad lint`
+ * fails markdownlint.
+ */
+function fakeProcesses(lintScript: string, fakes: Fakes = {}) {
   const calls: Call[] = [];
   const processes: Processes = {
     async run(command, args, options: RunOptions = {}): Promise<ProcessResult> {
@@ -92,10 +95,10 @@ function fakeProcesses(lintCommand: string, fakes: Fakes = {}) {
         }
         return exit(128);
       }
-      if (command === lintCommand) {
-        call.config = await readFile(args[1] ?? "", "utf8");
+      if (command === process.execPath && args[0] === lintScript) {
+        call.config = await readFile(args[args.indexOf("--config") + 1] ?? "", "utf8");
         call.folder = await listFiles(options.cwd ?? "");
-        const text = await readFile(join(options.cwd ?? "", args[2] ?? ""), "utf8");
+        const text = await readFile(join(options.cwd ?? "", args[args.length - 1] ?? ""), "utf8");
         if (text.includes("crash")) return exit(fakes.lintCrash ?? 2);
         return exit(text.includes("bad lint") ? 1 : 0, fakes.lintStdout ?? LINTED);
       }
@@ -123,10 +126,10 @@ async function setup(fakes: Fakes = {}, script: string | null = SCRIPT) {
   const config: ContentValidatorConfig = {
     runnerClone: join(root, "clone"),
     workRoot,
-    markdownlintCommand: join(root, "bin", "markdownlint-cli2"),
+    markdownlintScript: join(root, "tools", "markdownlint-cli2-bin.mjs"),
     agentsMdCheck,
   };
-  const fake = fakeProcesses(config.markdownlintCommand, fakes);
+  const fake = fakeProcesses(config.markdownlintScript, fakes);
   const validator = new HostContentValidator(config, fake.processes);
   const leftovers = () => readdir(workRoot);
   return { root, config, validator, calls: fake.calls, leftovers };
@@ -187,13 +190,14 @@ describe("the host content validator", () => {
   test("configuration comes from origin/main, and the tool's folder holds only accepted files", async () => {
     const s = await setup();
     await s.validator.validate([context, guide, agents]);
-    const lints = s.calls.filter((c) => c.command === s.config.markdownlintCommand);
+    const lints = s.calls.filter((c) => c.args[0] === s.config.markdownlintScript);
     expect(lints).toHaveLength(3);
     for (const lint of lints) {
       // Main's exact text, then inline directives in the agent's content are switched off.
       expect(lint.config).toBe(`${TRUSTED_CONFIG}\nnoInlineConfig: true\n`);
       // The configuration sits outside the folder the tool runs in and reads.
-      expect(relative(lint.cwd ?? "", lint.args[1] ?? "").startsWith("..")).toBe(true);
+      const configArg = lint.args[lint.args.indexOf("--config") + 1] ?? "";
+      expect(relative(lint.cwd ?? "", configArg).startsWith("..")).toBe(true);
       expect(lint.folder).toEqual(["AGENTS.md", "CONTEXT.md", "docs/agents/buzz.md"]);
     }
     expect(s.calls.find((c) => c.command === "bash")?.script).toBe(SCRIPT);
@@ -294,8 +298,13 @@ describe("the host content validator", () => {
       timeoutMs: 30_000,
     });
     const lint = (path: string) => ({
-      command: s.config.markdownlintCommand,
-      args: ["--config", join(dir, "trusted", ".markdownlint-cli2.yaml"), path],
+      command: process.execPath,
+      args: [
+        s.config.markdownlintScript,
+        "--config",
+        join(dir, "trusted", ".markdownlint-cli2.yaml"),
+        path,
+      ],
       cwd: join(dir, "content"),
       timeoutMs: 60_000,
     });
@@ -320,8 +329,8 @@ describe("the host content validator", () => {
   test("relative tool paths are refused", async () => {
     const s = await setup();
     expect(
-      () => new HostContentValidator({ ...s.config, markdownlintCommand: "markdownlint-cli2" }),
-    ).toThrow(/markdownlintCommand must be an absolute path/);
+      () => new HostContentValidator({ ...s.config, markdownlintScript: "markdownlint-cli2" }),
+    ).toThrow(/markdownlintScript must be an absolute path/);
   });
 });
 

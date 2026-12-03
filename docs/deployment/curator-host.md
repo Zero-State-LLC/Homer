@@ -100,39 +100,66 @@ Before the runner opens a pull request, it lints the accepted files with
 configuration and the pin come from the runner's clone at `origin/main`, never from
 the agent's folder.
 
-1. Install `markdownlint-cli2` at the version Homer's Docs workflow uses, 0.24.2,
-   into a folder of its own:
+1. Bring the runner's clone up to date, so the steps below read the current `main`:
+
+   ```sh
+   git -C ~/curator/clone fetch --quiet --no-tags origin main
+   ```
+
+2. Install `markdownlint-cli2` from the lock file in
+   [`packages/curator-host-docker/host-tools/`](../../packages/curator-host-docker/host-tools/),
+   which pins it and every package it uses:
 
    ```sh
    mkdir -p ~/curator/tools
-   npm install --prefix ~/curator/tools --ignore-scripts markdownlint-cli2@0.24.2
+   for file in package.json package-lock.json; do
+     git -C ~/curator/clone show \
+       "origin/main:packages/curator-host-docker/host-tools/$file" > ~/curator/tools/$file
+   done
+   (cd ~/curator/tools && npm ci --ignore-scripts)
    ```
 
-2. Fetch `check-agents-md.sh` at the Context Pin's commit:
+3. Fetch `check-agents-md.sh` at the Context Pin's commit and check it against the
+   pin. The block runs in its own shell and stops at the first error; a script that
+   does not match is never installed:
 
    ```sh
-   commit="$(git -C ~/curator/clone show origin/main:agent-context.pin.json \
-     | python3 -c 'import json,sys;print(json.load(sys.stdin)["commit"])')"
-   curl -sSfL -o ~/curator/tools/check-agents-md.sh \
-     "https://raw.githubusercontent.com/Zero-State-LLC/agent-context/$commit/scripts/check-agents-md.sh"
-   chmod 444 ~/curator/tools/check-agents-md.sh
+   bash <<'EOF'
+   set -euo pipefail
+   pin="$(git -C ~/curator/clone show origin/main:agent-context.pin.json)"
+   read_pin() { printf '%s' "$pin" | python3 -c "import json,sys;print(json.load(sys.stdin)$1)"; }
+   repo="$(read_pin '["repository"]')"
+   commit="$(read_pin '["commit"]')"
+   hash="$(read_pin '["files"]["scripts/check-agents-md.sh"]')"
+   [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "error: pin commit is not a full SHA" >&2; exit 1; }
+   new="$HOME/curator/tools/check-agents-md.sh.new"
+   trap 'rm -f "$new"' EXIT
+   curl -sSfL -o "$new" "https://raw.githubusercontent.com/$repo/$commit/scripts/check-agents-md.sh"
+   echo "$hash  $new" | sha256sum -c -
+   chmod 444 "$new"
+   mv -f "$new" "$HOME/curator/tools/check-agents-md.sh"
+   EOF
    ```
 
-3. Check that `sha256sum ~/curator/tools/check-agents-md.sh` prints the hash listed
-   for `scripts/check-agents-md.sh` in `agent-context.pin.json`. If it does not,
-   delete the file and stop.
 4. In the validator's configuration on the host, set:
 
    | Setting | Value |
    | --- | --- |
    | `runnerClone` | `~/curator/clone`, as an absolute path, the same as the adapter's |
    | `workRoot` | `~/curator/runs`, as an absolute path |
-   | `markdownlintCommand` | The absolute path of `~/curator/tools/node_modules/.bin/markdownlint-cli2` |
+   | `markdownlintScript` | The absolute path of `~/curator/tools/node_modules/markdownlint-cli2/markdownlint-cli2-bin.mjs` |
    | `agentsMdCheck` | The absolute path of `~/curator/tools/check-agents-md.sh` |
 
-The runner hashes the script before each use. When the pin changes on `main`, repeat
-steps 2 and 3. Until then, a run that changes `AGENTS.md` fails with
+The runner starts `markdownlint-cli2` with its own Node, so the host needs no other
+Node on `PATH`. It hashes the script before each use. When the pin changes on
+`main`, repeat steps 1 and 3. Until then, a run that changes `AGENTS.md` fails with
 `validation_failed` and opens no pull request.
+
+Keep the host's `markdownlint-cli2` at the version Homer's Docs workflow uses, now
+0.24.2, so the curator and CI judge Markdown alike. When the Docs action moves to a
+new version, update `host-tools/` in the same pull request, repeat steps 1 and 2,
+and check that the new version still prints `Linting: 1 file` when it lints one
+file. The validator refuses any lint without that line.
 
 ## 7. Staying up for the 02:00 run
 

@@ -16,8 +16,11 @@ export interface ContentValidatorConfig {
   readonly runnerClone: string;
   /** Parent of each validation's temporary folder. */
   readonly workRoot: string;
-  /** Absolute path to `markdownlint-cli2` on the host. */
-  readonly markdownlintCommand: string;
+  /**
+   * Absolute path to `markdownlint-cli2`'s `markdownlint-cli2-bin.mjs` in the host's locked
+   * install. It runs with the runner's own Node, so no Node on `PATH` is needed.
+   */
+  readonly markdownlintScript: string;
   /** Absolute path to `check-agents-md.sh` on the host. Its sha256 must match the Context Pin. */
   readonly agentsMdCheck: string;
 }
@@ -90,8 +93,8 @@ export class HostContentValidator implements ContentValidator {
   private readonly processes: Processes;
 
   constructor(config: ContentValidatorConfig, processes: Processes = nodeProcesses) {
-    const { runnerClone, workRoot, markdownlintCommand, agentsMdCheck } = config;
-    const paths = { runnerClone, workRoot, markdownlintCommand, agentsMdCheck };
+    const { runnerClone, workRoot, markdownlintScript, agentsMdCheck } = config;
+    const paths = { runnerClone, workRoot, markdownlintScript, agentsMdCheck };
     for (const [label, path] of Object.entries(paths)) {
       if (typeof path !== "string" || !isAbsolute(path)) {
         throw new TypeError(`${label} must be an absolute path.`);
@@ -152,8 +155,8 @@ export class HostContentValidator implements ContentValidator {
       // One file per run, so each failure names its file exactly.
       for (const { path } of files) {
         const lint = await this.processes.run(
-          this.config.markdownlintCommand,
-          ["--config", configPath, path],
+          process.execPath,
+          [this.config.markdownlintScript, "--config", configPath, path],
           { cwd: content, timeoutMs: LINT_TIMEOUT_MS },
         );
         // The exit code first, so a tool that could not decide reports its code.

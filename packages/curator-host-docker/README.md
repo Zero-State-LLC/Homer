@@ -64,33 +64,36 @@ import { HostContentValidator } from "@zs-home/curator-host-docker";
 const validator = new HostContentValidator({
   runnerClone: "/home/curator/curator/clone",
   workRoot: "/home/curator/curator/runs",
-  markdownlintCommand: "/home/curator/curator/tools/node_modules/.bin/markdownlint-cli2",
+  markdownlintScript:
+    "/home/curator/curator/tools/node_modules/markdownlint-cli2/markdownlint-cli2-bin.mjs",
   agentsMdCheck: "/home/curator/curator/tools/check-agents-md.sh",
 });
 ```
 
 For each run with accepted changes, it:
 
-1. Reads `.markdownlint-cli2.yaml` and `agent-context.pin.json` with `git show` from
+1. Refuses more than 50 files, and any path that is not a plain ASCII `.md` name
+   inside the repository, before it reads or writes anything.
+2. Reads `.markdownlint-cli2.yaml` and `agent-context.pin.json` with `git show` from
    `origin/main` in the runner's clone, never from the agent's folder.
-2. Refuses any path that is not a plain ASCII `.md` name inside the repository.
 3. Writes the accepted contents to a fresh folder under `workRoot`, and the trusted
    configuration beside it, with `noInlineConfig: true` added so a
    `markdownlint-disable` comment in the contents changes nothing.
-4. Runs `markdownlint-cli2` once per file, in that folder, so no configuration in
-   it can apply. Exit 1 reports the file as a `markdownlint` failure. A run that
-   does not print `Linting: 1 file` skipped the file, for example through the
-   configuration's `ignores`, and throws.
+4. Runs `markdownlint-cli2` with the runner's own Node, once per file, in that
+   folder, so no configuration in it can apply. Exit 1 reports the file as a
+   `markdownlint` failure. A run that does not print `Linting: 1 file` skipped the
+   file, for example through the configuration's `ignores`, and throws.
 5. When `AGENTS.md` changed, hashes `agentsMdCheck`, and runs those exact bytes with
    `bash` only if the hash matches the pin. Exit 1 reports an `agents_md` failure.
 6. Removes the folder, whatever happened.
 
 Each program has a time limit: 30 s for `git show` and the script, 60 s for each
-lint. One call takes at most 50 files. More files, a pin mismatch, a missing
-script, a failed `git show`, a program killed at its limit, or any other exit code
-throws, and the core records `validation_failed`. Install both tools as the
-[curator host runbook](../../docs/deployment/curator-host.md) says; neither is an
-npm dependency of Homer.
+lint. More files, a pin mismatch, a missing script, a failed `git show`, a program
+killed at its limit, or any other exit code throws, and the core records
+`validation_failed`. Install both tools as the
+[curator host runbook](../../docs/deployment/curator-host.md) says.
+`markdownlint-cli2` comes from the lock file in [`host-tools/`](host-tools/), which
+is not a workspace and not a dependency of this package.
 
 ## Harness images
 
