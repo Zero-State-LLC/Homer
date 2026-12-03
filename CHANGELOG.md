@@ -6,6 +6,8 @@ All notable changes to Homer are recorded here. Format: [Keep a Changelog](https
 
 ### Added
 
+- The Buzz channel allowlist (ZER-47, Buzz packet 3): a reviewed catalog of the Buzz channels Homer may read, in its own Durable Object in `homer-catalog`, replaced only by compare-and-swap, admitting nothing while empty and never a direct message, with a read-only admin listing.
+
 - Surface failed trace batches as sanitized scheduled failures while preserving durable attempts and original archive receipts (#43).
 
 - Agent instructions for Buzz, `docs/agents/buzz.md` (ZER-49, Buzz packet 7), linked from `AGENTS.md`: how an agent asks a teammate in a Task's thread, flags missing or wrong knowledge, and runs through `buzz-acp` with its own key. It says which steps are not yet confirmed against the hosted relay.
@@ -141,7 +143,9 @@ All notable changes to Homer are recorded here. Format: [Keep a Changelog](https
 - Treat rate-limited documentation links as failed checks after retries.
 - Clarify the specification acceptance date in UTC and Pacific Time.
 - Pin Work Packet plan links to a retained commit and assign replay corruption coverage to ZER-21.
+- Curator Run receipts use Knowledge Flag Event Keys and reconcile publication against an exact matching open or merged pull request.
 - Preserve client input and integrity errors, cover byte-capped paging, align runtime versions, and guard the local smoke route.
 - Poll a read-only readiness route before the smoke check writes synthetic events.
 - Report Source Freshness conflicts and invalid checkpoints; document Projection edge semantics.
 - Refresh merge order and evidence requirements after the Homer rename and branch reconciliation.
+- The versions and deploy checks reject a missing or unreadable contracts directory or table.

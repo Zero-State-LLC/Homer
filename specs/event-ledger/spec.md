@@ -11,7 +11,7 @@ Collectors need one ordered history of Activity Events. A Projection needs to re
 
 ## Activity Events
 
-- Validate every append against the existing [Activity Event v1 contract](../integration-contracts/activity-event.v1.schema.json) and its shared validator. Refuse missing or invalid Provenance. Preserve UTC timestamps as supplied, including fractional precision.
+- Validate every append against the Activity Event contract version its `contract` field names (version 1, 2 or 3; see [Contracts](../integration-contracts/README.md#contracts)) with the shared Workers validator, which checks any other value as version 1. Refuse missing or invalid Provenance. Preserve UTC timestamps as supplied, including fractional precision.
 - A Collector derives the Event Key from the Source System, Kind, and stable source object ID, plus a native revision ID when needed to distinguish source revisions. Use an unambiguous encoding within the v1 contract. Object IDs must identify the object across the Source System, including repository scope where the Source System reuses IDs. Collection time, Collector version, and delivery attempt cannot contribute to the Event Key.
 - The first two segments of the Event Key must match `provenance.sourceSystem` and `kind`. The Collector owns the suffix derivation because v1 carries no separate native revision field. Two observations of the same source revision must produce the same Event Key.
 - The Collector can set Actor fields only from an Identity Binding. Without a binding, preserve the raw source account and leave the event Unattributed. A syntactically valid Actor reference alone provides no evidence for Attribution. A review of a binding may justify an appended Correction to previously stored Attribution.

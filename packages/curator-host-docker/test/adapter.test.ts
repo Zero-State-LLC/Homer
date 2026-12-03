@@ -209,7 +209,12 @@ describe("the Docker host adapter", () => {
     expect(workspace).toMatchObject({ root: "/workspace", inputsRoot: "/inputs" });
     const spec: SessionSpec = {
       workspace,
-      inputs: { hostPath: dirs.inputs, flags: [{ link: "buzz://message?id=e1", complete: true }] },
+      inputs: {
+        hostPath: dirs.inputs,
+        flags: [
+          { eventKey: "buzz:knowledge.flagged:e1", link: "buzz://message?id=e1", complete: true },
+        ],
+      },
       profile,
       provider: PROVIDERS.cloudflare,
       instructions: CURATOR_INSTRUCTIONS,
@@ -392,8 +397,8 @@ describe("the Docker host adapter", () => {
       inputs: {
         hostPath: "/x",
         flags: [
-          { link: "a", complete: true },
-          { link: "b", complete: false },
+          { eventKey: "buzz:knowledge.flagged:a", link: "a", complete: true },
+          { eventKey: "buzz:knowledge.flagged:b", link: "b", complete: false },
         ],
       },
       profile,

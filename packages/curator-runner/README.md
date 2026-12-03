@@ -30,12 +30,15 @@ needs a new adapter and nothing else:
 
 Three more dependencies are trusted and never read the agent's folder:
 
-- `InputSource` gathers the open flags and their evidence, and marks a flag
-  incomplete when any of its evidence was unreachable.
+- `InputSource` gathers open Knowledge Flags with their Event Keys, display links
+  and evidence. It marks a flag incomplete when any of its evidence was unreachable.
 - `ContentValidator` runs `markdownlint-cli2` and the pinned `check-agents-md.sh`
   on the accepted contents, with configuration from the runner's own clone.
-- `Publisher` commits in its own clone with hooks disabled and opens the pull
-  request.
+- `Publisher` looks up the run branch and reports the published file changes,
+  flag links, addressed Event Keys, profile revision and pull request state. It records
+  the Event Keys in trusted metadata bound to the pull request and published head.
+  It commits in its own clone with hooks disabled and creates a pull request only
+  for a new branch.
 
 ## Providers
 
@@ -63,6 +66,13 @@ base URL can use it. The host keeps a Workers AI-only token as
   lines, and must pass both content validators. One refusal rejects the whole run.
 - The agent's flag report is untrusted. `readFlagReport()` counts a flag as
   addressed only when the report says so once, the run changed something and the
-  flag's evidence was complete. The pull request cites only addressed flags; the
-  receipt lists the rest as needing a human.
+  flag's evidence was complete. The pull request cites addressed flags by display
+  link. The receipt records both addressed flags and those needing a human by
+  Event Key.
+- After an uncertain publish, the runner checks the run branch again. It reuses
+  an open or merged pull request only when the published file changes, ordered
+  flag links, addressed Event Key set and profile revision match the accepted
+  request. Missing or unverifiable Event Key evidence and retries with different
+  accepted output fail as `publish_failed`. The branch remains available for
+  inspection.
 - Adapter errors become failure codes. Their messages never reach the receipt.

@@ -8,8 +8,9 @@ the risk tier.
 Decision: [ADR 006](../adr/006-work-request-transport.md).
 Contract: `../integration-contracts/work-request.v1.schema.json`, mapped to a
 Work Packet by `toWorkPacket` in `packages/shared-contracts/src/factory.ts`.
-Linear Task: ZER-62. No emitter, store or endpoint exists on `main`; nothing here
-is enabled.
+Linear Task: ZER-62. The Emitter CLI and its local request store are on `main`
+(`packages/work-request-emitter`). Delivery to GAP (ZER-75) is pending, and
+nothing here is enabled.
 
 ## Scope and boundaries
 

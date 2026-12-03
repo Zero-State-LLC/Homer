@@ -16,6 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
+  CONTRACTS_DIR,
   checkChangelog,
   checkContractsTable,
   checkSources,
@@ -55,7 +56,10 @@ function read(dir, path) {
 
 // Copies the repository's package files, and these two scripts, into `dir`.
 function copyRepository(dir) {
-  const files = ["package.json", "package-lock.json"];
+  const contracts = readdirSync(join(repo, CONTRACTS_DIR))
+    .filter((file) => file === "README.md" || file.endsWith(".schema.json"))
+    .map((file) => `${CONTRACTS_DIR}/${file}`);
+  const files = ["package.json", "package-lock.json", ...contracts];
   for (const name of readdirSync(join(repo, "packages"))) {
     try {
       readFileSync(join(repo, "packages", name, "package.json"));
@@ -648,6 +652,29 @@ test("the contracts table must list every schema file", (t) => {
     'specs/integration-contracts/README.md: `a.v1.schema.json` first shipped in "0.1.0"; use vX.Y.Z or Unreleased',
     "specs/integration-contracts/README.md: the contracts table has no row for `b.v1.schema.json`",
   ]);
+});
+
+test("missing or unreadable contract table inputs fail the versions check", (t) => {
+  const dir = temporary(t);
+  copyRepository(dir);
+  const contracts = join(dir, CONTRACTS_DIR);
+  const readme = join(contracts, "README.md");
+  rmSync(readme);
+  const missingReadme = [`${CONTRACTS_DIR}/README.md: could not read the contracts table`];
+  assert.deepEqual(checkContractsTable(dir), missingReadme);
+  const run = spawnSync(process.execPath, [join(dir, "scripts/check-versions.mjs")], {
+    encoding: "utf8",
+  });
+  assert.equal(run.status, 1);
+  assert.ok(run.stderr.includes(missingReadme[0]), run.stderr);
+  mkdirSync(readme);
+  assert.deepEqual(checkContractsTable(dir), missingReadme);
+
+  rmSync(contracts, { recursive: true });
+  const missingDirectory = [`${CONTRACTS_DIR}: could not list the contract schemas`];
+  assert.deepEqual(checkContractsTable(dir), missingDirectory);
+  writeFileSync(contracts, "not a directory");
+  assert.deepEqual(checkContractsTable(dir), missingDirectory);
 });
 
 test("workspace patterns other than a directory or dir/* are refused", (t) => {

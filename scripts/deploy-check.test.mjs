@@ -26,7 +26,11 @@ function write(dir, path, text) {
 }
 
 // A small Homer-shaped repository at `version`, committed, with an annotated tag.
-function release(t, version = "0.1.0-rc.1", { tag = `v${version}`, annotated = true } = {}) {
+function release(
+  t,
+  version = "0.1.0-rc.1",
+  { tag = `v${version}`, annotated = true, contractsTable = true } = {},
+) {
   const dir = mkdtempSync(join(tmpdir(), "homer-deploy-check-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const git = (...args) =>
@@ -57,6 +61,14 @@ function release(t, version = "0.1.0-rc.1", { tag = `v${version}`, annotated = t
     "CHANGELOG.md",
     `# Changelog\n\n## Unreleased\n\n## [${version}] - 2026-11-24\n\n### Added\n\n- The first release candidate.\n`,
   );
+  write(dir, "specs/integration-contracts/example.v1.schema.json", {});
+  if (contractsTable) {
+    write(
+      dir,
+      "specs/integration-contracts/README.md",
+      "# Contracts\n\n| `home.example/v1` | `example.v1.schema.json` | v0.1.0 |\n",
+    );
+  }
   git("init", "-q");
   git("add", "-A");
   git("commit", "-q", "--no-gpg-sign", "-m", "release");
@@ -143,6 +155,16 @@ test("each untraceable deploy is refused with its reason", { skip }, async (t) =
       );
     });
   }
+});
+
+test("a tagged release without a readable contracts table is refused", { skip }, (t) => {
+  const r = release(t, undefined, { contractsTable: false });
+  const result = deployCheck(r.dir, r.tag);
+  assert.ok(
+    result.errors.includes(
+      "specs/integration-contracts/README.md: could not read the contracts table",
+    ),
+  );
 });
 
 test("the tag must exist, be annotated, and match the version", { skip }, (t) => {
