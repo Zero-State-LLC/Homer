@@ -102,7 +102,7 @@ function fakeProcesses(lintScript: string, fakes: Fakes = {}) {
         if (text.includes("crash")) return exit(fakes.lintCrash ?? 2);
         return exit(text.includes("bad lint") ? 1 : 0, fakes.lintStdout ?? LINTED);
       }
-      if (command === "bash") {
+      if (command === "/bin/bash") {
         call.script = await readFile(args[0] ?? "", "utf8");
         const text = await readFile(args[1] ?? "", "utf8");
         return exit(/^## Escalation$/m.test(text) ? 0 : (fakes.agentsFail ?? 1));
@@ -168,13 +168,13 @@ describe("the host content validator", () => {
     // No script on the host at all: it is neither hashed nor run.
     const s = await setup({}, null);
     expect(await s.validator.validate([context])).toEqual([]);
-    expect(s.calls.map((c) => c.command)).not.toContain("bash");
+    expect(s.calls.map((c) => c.command)).not.toContain("/bin/bash");
   });
 
   test("a script whose hash differs from the pin throws and is never run", async () => {
     const s = await setup({ pinHash: sha256("the reviewed script") });
     await expect(s.validator.validate([agents])).rejects.toThrow(/does not match pin/);
-    expect(s.calls.map((c) => c.command)).not.toContain("bash");
+    expect(s.calls.map((c) => c.command)).not.toContain("/bin/bash");
   });
 
   test("a missing script or a pin without its hash throws", async () => {
@@ -183,7 +183,7 @@ describe("the host content validator", () => {
     const noHash = await setup({ pinHash: "not-a-hash" });
     await expect(noHash.validator.validate([agents])).rejects.toThrow(/pin has no script hash/);
     for (const s of [missing, noHash]) {
-      expect(s.calls.map((c) => c.command)).not.toContain("bash");
+      expect(s.calls.map((c) => c.command)).not.toContain("/bin/bash");
     }
   });
 
@@ -193,14 +193,14 @@ describe("the host content validator", () => {
     const lints = s.calls.filter((c) => c.args[0] === s.config.markdownlintScript);
     expect(lints).toHaveLength(3);
     for (const lint of lints) {
-      // Main's exact text, then inline directives in the agent's content are switched off.
-      expect(lint.config).toBe(`${TRUSTED_CONFIG}\nnoInlineConfig: true\n`);
+      // Main's exact text, then inline directives are switched off and fixing is locked off.
+      expect(lint.config).toBe(`${TRUSTED_CONFIG}\nnoInlineConfig: true\nfix: false\n`);
       // The configuration sits outside the folder the tool runs in and reads.
       const configArg = lint.args[lint.args.indexOf("--config") + 1] ?? "";
       expect(relative(lint.cwd ?? "", configArg).startsWith("..")).toBe(true);
       expect(lint.folder).toEqual(["AGENTS.md", "CONTEXT.md", "docs/agents/buzz.md"]);
     }
-    expect(s.calls.find((c) => c.command === "bash")?.script).toBe(SCRIPT);
+    expect(s.calls.find((c) => c.command === "/bin/bash")?.script).toBe(SCRIPT);
   });
 
   test.each<[string, Fakes, AcceptedFile, RegExp]>([
@@ -301,6 +301,7 @@ describe("the host content validator", () => {
       command: process.execPath,
       args: [
         s.config.markdownlintScript,
+        "--no-globs",
         "--config",
         join(dir, "trusted", ".markdownlint-cli2.yaml"),
         path,
@@ -317,7 +318,7 @@ describe("the host content validator", () => {
       lint("docs/agents/buzz.md"),
       lint("AGENTS.md"),
       {
-        command: "bash",
+        command: "/bin/bash",
         args: [join(dir, "trusted", "check-agents-md.sh"), join(dir, "content", "AGENTS.md")],
         cwd: undefined,
         timeoutMs: 30_000,

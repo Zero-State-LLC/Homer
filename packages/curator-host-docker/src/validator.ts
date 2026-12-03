@@ -66,13 +66,17 @@ function pinnedHash(pinJson: string): string {
 }
 
 /**
- * Main's configuration plus `noInlineConfig: true`, so a `<!-- markdownlint-disable -->` in the
- * agent's content cannot switch rules off. If main ever sets `noInlineConfig` itself, the
- * duplicate key makes markdownlint-cli2 exit 2, which throws: it fails closed.
+ * Main's configuration plus two locks: `noInlineConfig: true`, so a `<!-- markdownlint-disable -->`
+ * in the agent's content cannot switch rules off, and `fix: false`, so the tool never rewrites
+ * a file. If main ever sets either key itself, the duplicate key makes markdownlint-cli2 exit 2,
+ * which throws: it fails closed.
  */
 function lockedLintConfig(mainConfig: string): string {
-  return `${mainConfig}\nnoInlineConfig: true\n`;
+  return `${mainConfig}\nnoInlineConfig: true\nfix: false\n`;
 }
+
+/** Absolute, so the AGENTS.md check never depends on `PATH`. */
+const BASH = "/bin/bash";
 
 /**
  * The banner line markdownlint-cli2 0.24.2 prints on stdout when it lints the one file it was
@@ -152,11 +156,14 @@ export class HostContentValidator implements ContentValidator {
       }
 
       const failures: ContentFailure[] = [];
-      // One file per run, so each failure names its file exactly.
+      // One file per run, so each failure names its file exactly. `--no-globs` drops any `globs`
+      // in main's configuration. The path goes in plain, not with the `:` literal prefix: a
+      // literal path is counted in the banner even when `ignores` then skips it, which would
+      // hide the skip. Plain is safe, since a checked path holds no glob character.
       for (const { path } of files) {
         const lint = await this.processes.run(
           process.execPath,
-          [this.config.markdownlintScript, "--config", configPath, path],
+          [this.config.markdownlintScript, "--no-globs", "--config", configPath, path],
           { cwd: content, timeoutMs: LINT_TIMEOUT_MS },
         );
         // The exit code first, so a tool that could not decide reports its code.
@@ -168,7 +175,7 @@ export class HostContentValidator implements ContentValidator {
       if (files.some(({ path }) => path === "AGENTS.md")) {
         const script = join(trusted, "check-agents-md.sh");
         await writeFile(script, await this.pinnedScript(pinJson), { mode: 0o400 });
-        const check = await this.processes.run("bash", [script, join(content, "AGENTS.md")], {
+        const check = await this.processes.run(BASH, [script, join(content, "AGENTS.md")], {
           timeoutMs: SCRIPT_TIMEOUT_MS,
         });
         if (!passed("check-agents-md.sh", check.code)) {
