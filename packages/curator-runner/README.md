@@ -55,6 +55,34 @@ base URL can use it. The host keeps a Workers AI-only token as
 | `local` | none (loopback) | none |
 | `xai` | `api.x.ai` | `XAI_API_KEY` |
 
+## Curator Profiles
+
+`@zs-home/curator-runner/profiles` holds the pure rules for the Curator Profile
+catalog, which `homer-catalog` stores. Each option is a `CuratorProfile` with an
+`id`, a `schedule` and an optional `qualification`, so `runCurator` takes the
+active option unchanged.
+
+| Function | Duty |
+| --- | --- |
+| `parseCuratorProfileSnapshot()` | Checks a stored snapshot in full; throws on anything invalid |
+| `replaceProfiles()` | Replaces every option; keeps or clears each Qualification |
+| `switchActiveProfile()` | Makes a qualified option active |
+| `recordQualification()` | Records a passing dry run for the option's current revision and harness version |
+
+- Every change is compare-and-swap on the catalog revision, which rises by one
+  on every write and names the `curator.profile_switched` Event Key. An option's
+  revision is the catalog revision at which its qualifying fields last changed.
+- A change to `harness`, `harnessVersion`, `provider`, `model`, `host` or
+  `permissionPolicy` gives the option a new revision and clears its
+  Qualification. A `schedule` change keeps both.
+- Only a qualified option can become active. The active option cannot be
+  removed or redefined, only rescheduled.
+- The harness must be in `HARNESS_PROVIDERS` and list the provider. There are
+  at most 50 options in 64 KiB; `id` is `^[a-z0-9][a-z0-9-]{0,39}$`, `host` has
+  the fleet's machine id shape, `permissionPolicy` is `curator-default`, and
+  `schedule` is five cron fields, checked for shape only, in
+  `America/Los_Angeles`.
+
 ## Rules the core enforces
 
 - A profile runs only when `unmetNeeds()` is empty for that host.
