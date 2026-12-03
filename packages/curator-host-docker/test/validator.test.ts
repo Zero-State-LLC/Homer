@@ -333,6 +333,13 @@ describe("the host content validator", () => {
       () => new HostContentValidator({ ...s.config, markdownlintScript: "markdownlint-cli2" }),
     ).toThrow(/markdownlintScript must be an absolute path/);
   });
+
+  test("a folder on a Windows drive is refused, as the host adapter refuses it", async () => {
+    const s = await setup();
+    expect(
+      () => new HostContentValidator({ ...s.config, workRoot: "/mnt/c/curator/runs" }),
+    ).toThrow(/workRoot must be on the Linux file system/);
+  });
 });
 
 describe("a curator run with the host content validator", () => {

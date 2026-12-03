@@ -16,14 +16,6 @@ describe("real processes", () => {
       const printCwd = ["-e", "process.stdout.write(process.cwd())"];
       const run = await nodeProcesses.run(process.execPath, printCwd, { cwd: dir });
       expect(run.stdout).toBe(dir);
-
-      const child = nodeProcesses.start(process.execPath, printCwd, { cwd: dir });
-      let started = "";
-      child.onStdout((chunk) => {
-        started += chunk;
-      });
-      expect(await child.exited).toBe(0);
-      expect(started).toBe(dir);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

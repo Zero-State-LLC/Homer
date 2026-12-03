@@ -17,6 +17,7 @@ export interface RunOptions {
   /**
    * The child's working folder. Default: the runner's. Set it for a tool that reads
    * configuration from its working folder, so only a folder the runner controls is read.
+   * For `run` only.
    */
   readonly cwd?: string;
 }
@@ -33,7 +34,11 @@ export interface InteractiveProcess {
 
 export interface Processes {
   run(command: string, args: readonly string[], options?: RunOptions): Promise<ProcessResult>;
-  start(command: string, args: readonly string[], options?: RunOptions): InteractiveProcess;
+  start(
+    command: string,
+    args: readonly string[],
+    options?: Omit<RunOptions, "cwd">,
+  ): InteractiveProcess;
 }
 
 /** Output kept per stream. Anything past it is dropped, so a noisy child cannot exhaust memory. */
@@ -86,7 +91,6 @@ export const nodeProcesses: Processes = {
       env: childEnv(options.env),
       stdio: ["pipe", "pipe", "ignore"],
       shell: false,
-      ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
     });
     child.stdout.setEncoding("utf8");
     const exited = new Promise<number>((resolve) => {

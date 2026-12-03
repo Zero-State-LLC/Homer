@@ -8,7 +8,8 @@
 import type { AcceptedFile, ContentFailure, ContentValidator } from "@zs-home/curator-runner";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, join } from "node:path";
+import { requireLinuxPath } from "./paths.js";
 import { nodeProcesses, type Processes } from "./processes.js";
 
 export interface ContentValidatorConfig {
@@ -26,10 +27,10 @@ export interface ContentValidatorConfig {
 }
 
 /** Read from the runner's clone at `origin/main`, never from the agent's folder. */
-export const MARKDOWNLINT_CONFIG = ".markdownlint-cli2.yaml";
-export const CONTEXT_PIN = "agent-context.pin.json";
+const MARKDOWNLINT_CONFIG = ".markdownlint-cli2.yaml";
+const CONTEXT_PIN = "agent-context.pin.json";
 /** The pin entry whose hash the host's `check-agents-md.sh` must match. */
-export const PINNED_AGENTS_MD_CHECK = "scripts/check-agents-md.sh";
+const PINNED_AGENTS_MD_CHECK = "scripts/check-agents-md.sh";
 
 /**
  * Files checked in one call. Each starts its own lint run, and the core counts an empty added
@@ -55,12 +56,15 @@ function requireSafePaths(files: readonly AcceptedFile[]): void {
   }
 }
 
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 /** The pinned hash of `check-agents-md.sh`, or a throw when the pin does not hold one. */
 function pinnedHash(pinJson: string): string {
   const pin: unknown = JSON.parse(pinJson);
-  const files: unknown = typeof pin === "object" && pin !== null ? Reflect.get(pin, "files") : null;
-  const hash: unknown =
-    typeof files === "object" && files !== null ? Reflect.get(files, PINNED_AGENTS_MD_CHECK) : null;
+  const files = isRecord(pin) ? pin.files : undefined;
+  const hash = isRecord(files) ? files[PINNED_AGENTS_MD_CHECK] : undefined;
   if (typeof hash !== "string" || !SHA256.test(hash)) throw new Error("pin has no script hash");
   return hash;
 }
@@ -99,11 +103,7 @@ export class HostContentValidator implements ContentValidator {
   constructor(config: ContentValidatorConfig, processes: Processes = nodeProcesses) {
     const { runnerClone, workRoot, markdownlintScript, agentsMdCheck } = config;
     const paths = { runnerClone, workRoot, markdownlintScript, agentsMdCheck };
-    for (const [label, path] of Object.entries(paths)) {
-      if (typeof path !== "string" || !isAbsolute(path)) {
-        throw new TypeError(`${label} must be an absolute path.`);
-      }
-    }
+    for (const [label, path] of Object.entries(paths)) requireLinuxPath(label, path);
     this.config = config;
     this.processes = processes;
   }

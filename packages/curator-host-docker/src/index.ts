@@ -29,10 +29,7 @@ export {
 export { PROBE_SCRIPT, PROXY_PORT, PROXY_SCRIPT } from "./proxy.js";
 export { holdsSecret, lineDistance, listTreeChanges, readAcceptedFile } from "./tree.js";
 export {
-  CONTEXT_PIN,
   HostContentValidator,
-  MARKDOWNLINT_CONFIG,
   MAX_VALIDATED_FILES,
-  PINNED_AGENTS_MD_CHECK,
   type ContentValidatorConfig,
 } from "./validator.js";
