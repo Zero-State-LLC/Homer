@@ -11,11 +11,13 @@
       { "name": "MAPPING_CATALOG", "class_name": "MappingCatalogObject" },
       { "name": "EVENT_LEDGER", "class_name": "EventLedgerObject" },
       { "name": "BUZZ_CHANNELS", "class_name": "BuzzChannelCatalogObject" },
+      { "name": "CURATOR_PROFILES", "class_name": "CuratorProfileCatalogObject" },
     ],
   },
   "migrations": [
     { "tag": "runner-v1", "new_sqlite_classes": ["RunnerFleetObject"] },
     { "tag": "test-v1", "new_sqlite_classes": ["MappingCatalogObject", "EventLedgerObject"] },
     { "tag": "test-v2", "new_sqlite_classes": ["BuzzChannelCatalogObject"] },
+    { "tag": "test-v3", "new_sqlite_classes": ["CuratorProfileCatalogObject"] },
   ],
 }

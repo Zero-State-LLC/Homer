@@ -13,6 +13,11 @@ claims. It does not trust identity headers alone.
 | Read Buzz channels | `GET /v1/admin/buzz/channels` | Admin audience only |
 | Replace Buzz channels | `PUT /v1/admin/buzz/channels` | Admin audience only |
 | List Buzz channels, read-only page | `GET /v1/admin/buzz/channels/view` | Admin audience only |
+| Read Curator Profiles | `GET /v1/admin/curator/profiles` | Admin audience only |
+| Replace Curator Profiles | `PUT /v1/admin/curator/profiles` | Admin audience only |
+| Read the active Curator Profile | `GET /v1/admin/curator/profiles/active` | Admin audience only |
+| Switch the active Curator Profile | `PUT /v1/admin/curator/profiles/active` | Admin audience only |
+| List Curator Profiles, read-only page | `GET /v1/admin/curator/profiles/view[?revision=N]` | Admin audience only |
 
 The router's caller table (`catalogRoutes` in `src/routes.ts`) names every
 path and its audience; any other path answers `404`. The GitHub webhook, job
@@ -38,6 +43,17 @@ The Buzz channel allowlist lives in its own Durable Object (`BUZZ_CHANNELS`) wit
 the same immutable history, ETag and If-Match rules. It starts empty, which admits
 nothing. Its listing page is read-only and has no script. See the
 [Buzz spec](../../specs/buzz/spec.md), "Channel allowlist".
+
+The Curator Profile catalog lives in its own Durable Object (`CURATOR_PROFILES`)
+with the same immutable history, ETag and If-Match rules. `PUT` replaces every
+option with `{ "profiles": [...] }`; switching sends `{ "profileId": "<id>" }` to
+`/active`. Only a qualified option can become active, and no route records a
+Qualification: only the Qualification dry run may, through the store. Its
+listing page shows each option's Qualification and which one is active, at the
+latest revision or at `?revision=N`. A switch's `curator.profile_switched`
+Activity Event is built from its history row but not yet appended to the Event
+Ledger. See the [knowledge-loop spec](../../specs/knowledge-loop/spec.md),
+"Curator Profile".
 
 See the [Cloudflare runbook](../../docs/deployment/cloudflare-catalog.md) and
 [specification](../../specs/catalog-worker/spec.md). Local tests and a bundle dry

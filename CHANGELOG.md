@@ -6,6 +6,8 @@ All notable changes to Homer are recorded here. Format: [Keep a Changelog](https
 
 ### Added
 
+- The Curator Profile store and harness catalog (ZER-53, knowledge-loop packet 3), in its own Durable Object in `homer-catalog`. Admin routes under `/v1/admin/curator/profiles` replace the options and switch the active one by compare-and-swap, with a read-only page of each option's Qualification. Only a qualified option can become active, and any change to an option's harness, harness version, Model Provider, model, host or permission policy clears its Qualification. A switch's `curator.profile_switched` Activity Event is built and validated but not yet appended. The pure rules are `@zs-home/curator-runner/profiles`.
+
 - The Buzz channel allowlist (ZER-47, Buzz packet 3): a reviewed catalog of the Buzz channels Homer may read, in its own Durable Object in `homer-catalog`, replaced only by compare-and-swap, admitting nothing while empty and never a direct message, with a read-only admin listing.
 
 - Agent instructions for Buzz, `docs/agents/buzz.md` (ZER-49, Buzz packet 7), linked from `AGENTS.md`: how an agent asks a teammate in a Task's thread, flags missing or wrong knowledge, and runs through `buzz-acp` with its own key. It says which steps are not yet confirmed against the hosted relay.

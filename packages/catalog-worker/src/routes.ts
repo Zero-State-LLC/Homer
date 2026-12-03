@@ -1,6 +1,7 @@
 import { adminPaths } from "./admin.js";
 import { BUZZ_CHANNELS_PATH, BUZZ_CHANNELS_VIEW_PATH } from "./buzz-channels.js";
 import { calendarPaths } from "./calendar.js";
+import { curatorProfilePaths } from "./curator-profiles.js";
 import { enrollmentPaths } from "./controller-http.js";
 import { fleetPaths } from "./fleet-http.js";
 import { fleetStatusPaths } from "./fleet-status.js";
@@ -33,6 +34,7 @@ export const catalogRoutes: ReadonlyMap<string, CatalogRoute> = new Map<string, 
   ["/v1/admin/catalog/snapshot", admin],
   [BUZZ_CHANNELS_PATH, admin],
   [BUZZ_CHANNELS_VIEW_PATH, admin],
+  ...[...curatorProfilePaths].map((p): [string, CatalogRoute] => [p, admin]),
   ...[...editorPaths, ...adminPaths, ...runnerPaths, ...enrollmentPaths, ...fleetPaths].map(
     (p): [string, CatalogRoute] => [p, admin],
   ),

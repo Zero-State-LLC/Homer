@@ -24,12 +24,14 @@ import { verifyAccessIdentity, validateAccessConfig, type AccessConfig } from ".
 import { MappingCatalogObject, MAX_CATALOG_BYTES } from "./store.js";
 import { BuzzChannelCatalogObject } from "./buzz-store.js";
 import { handleBuzzChannels, isBuzzChannelsPath } from "./buzz-channels.js";
+import { CuratorProfileCatalogObject } from "./curator-profile-store.js";
+import { curatorProfilePaths, handleCuratorProfiles } from "./curator-profiles.js";
 import { json, readBytes } from "./http.js";
 import { workerVersion } from "@zs-home/shared-contracts/workers";
 import { editorPaths, editorResponse } from "./editor.js";
 import { adminPaths, adminAsset, overviewResponse } from "./admin.js";
 import { directoryPaths, directoryPage } from "./directory-ui.js";
-export { BuzzChannelCatalogObject, MappingCatalogObject };
+export { BuzzChannelCatalogObject, CuratorProfileCatalogObject, MappingCatalogObject };
 import { credentialResponse, type DirectoryBindings } from "./credential-directory.js";
 export interface Env
   extends
@@ -53,6 +55,7 @@ export async function handleRequest(
   // Only people and agents call this Worker; machine routes are in homer-intake (ADR 013).
   if (!catalogRoute(url.pathname)) return json({ error: "not_found" }, 404);
   if (isBuzzChannelsPath(url.pathname)) return handleBuzzChannels(request, env, key);
+  if (curatorProfilePaths.has(url.pathname)) return handleCuratorProfiles(request, env, key);
   if (enrollmentPaths.has(url.pathname)) return handleEnrollmentRequest(request, env, key);
   if (fleetPaths.has(url.pathname)) return handleFleetRequest(request, env, key);
   if (runnerPaths.has(url.pathname)) return handleRunnerRequest(request, env, key);
