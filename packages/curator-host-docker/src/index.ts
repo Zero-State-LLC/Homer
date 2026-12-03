@@ -31,5 +31,6 @@ export { holdsSecret, lineDistance, listTreeChanges, readAcceptedFile } from "./
 export {
   HostContentValidator,
   MAX_VALIDATED_FILES,
+  VALIDATION_TIMEOUT_MS,
   type ContentValidatorConfig,
 } from "./validator.js";

@@ -38,6 +38,12 @@ const PINNED_AGENTS_MD_CHECK = "scripts/check-agents-md.sh";
  */
 export const MAX_VALIDATED_FILES = 50;
 
+/**
+ * One deadline for a whole `validate()` call, since 50 files at 60 s each would allow 50
+ * minutes. Each program gets its own limit or the time remaining, whichever is shorter.
+ */
+export const VALIDATION_TIMEOUT_MS = 5 * 60_000;
+
 /** Time limits, so a hung tool cannot block this run and every later one. */
 const GIT_TIMEOUT_MS = 30_000;
 const LINT_TIMEOUT_MS = 60_000;
@@ -99,16 +105,22 @@ function passed(tool: string, code: number): boolean {
 export class HostContentValidator implements ContentValidator {
   private readonly config: ContentValidatorConfig;
   private readonly processes: Processes;
+  private readonly now: () => number;
 
-  constructor(config: ContentValidatorConfig, processes: Processes = nodeProcesses) {
+  constructor(
+    config: ContentValidatorConfig,
+    processes: Processes = nodeProcesses,
+    now: () => number = Date.now,
+  ) {
     const { runnerClone, workRoot, markdownlintScript, agentsMdCheck } = config;
     const paths = { runnerClone, workRoot, markdownlintScript, agentsMdCheck };
     for (const [label, path] of Object.entries(paths)) requireLinuxPath(label, path);
     this.config = config;
     this.processes = processes;
+    this.now = now;
   }
 
-  private async atMain(path: string): Promise<string> {
+  private async atMain(path: string, timeoutMs: number): Promise<string> {
     const result = await this.processes.run(
       "git",
       [
@@ -119,7 +131,7 @@ export class HostContentValidator implements ContentValidator {
         "show",
         `origin/main:${path}`,
       ],
-      { timeoutMs: GIT_TIMEOUT_MS },
+      { timeoutMs },
     );
     if (result.code !== 0) throw new Error(`git show ${path} failed`);
     return result.stdout;
@@ -134,10 +146,16 @@ export class HostContentValidator implements ContentValidator {
   }
 
   async validate(files: readonly AcceptedFile[]): Promise<readonly ContentFailure[]> {
+    const deadline = this.now() + VALIDATION_TIMEOUT_MS;
+    const limit = (toolMs: number): number => {
+      const remaining = deadline - this.now();
+      if (remaining <= 0) throw new Error("validation deadline exceeded");
+      return Math.min(toolMs, remaining);
+    };
     if (files.length > MAX_VALIDATED_FILES) throw new Error("too many files");
     requireSafePaths(files);
-    const lintConfig = await this.atMain(MARKDOWNLINT_CONFIG);
-    const pinJson = await this.atMain(CONTEXT_PIN);
+    const lintConfig = await this.atMain(MARKDOWNLINT_CONFIG, limit(GIT_TIMEOUT_MS));
+    const pinJson = await this.atMain(CONTEXT_PIN, limit(GIT_TIMEOUT_MS));
 
     const dir = await mkdtemp(join(this.config.workRoot, "validate-"));
     try {
@@ -164,7 +182,7 @@ export class HostContentValidator implements ContentValidator {
         const lint = await this.processes.run(
           process.execPath,
           [this.config.markdownlintScript, "--no-globs", "--config", configPath, path],
-          { cwd: content, timeoutMs: LINT_TIMEOUT_MS },
+          { cwd: content, timeoutMs: limit(LINT_TIMEOUT_MS) },
         );
         // The exit code first, so a tool that could not decide reports its code.
         const clean = passed("markdownlint-cli2", lint.code);
@@ -176,7 +194,7 @@ export class HostContentValidator implements ContentValidator {
         const script = join(trusted, "check-agents-md.sh");
         await writeFile(script, await this.pinnedScript(pinJson), { mode: 0o400 });
         const check = await this.processes.run(BASH, [script, join(content, "AGENTS.md")], {
-          timeoutMs: SCRIPT_TIMEOUT_MS,
+          timeoutMs: limit(SCRIPT_TIMEOUT_MS),
         });
         if (!passed("check-agents-md.sh", check.code)) {
           failures.push({ path: "AGENTS.md", check: "agents_md" });

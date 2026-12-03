@@ -88,9 +88,11 @@ For each run with accepted changes, it:
 6. Removes the folder, whatever happened.
 
 Each program has a time limit: 30 s for `git show` and the script, 60 s for each
-lint. More files, a pin mismatch, a missing script, a failed `git show`, a program
-killed at its limit, or any other exit code throws, and the core records
-`validation_failed`. Install both tools as the
+lint, and never past 5 minutes for the whole call. At its limit a program is
+killed with everything it started. More files, a pin mismatch, a missing script,
+a failed `git show`, a program killed at its limit, a spent deadline, or any other
+exit code throws, and the core records `validation_failed`. Install both tools as
+the
 [curator host runbook](../../docs/deployment/curator-host.md) says.
 `markdownlint-cli2` comes from the lock file in [`host-tools/`](host-tools/), which
 is not a workspace and not a dependency of this package.

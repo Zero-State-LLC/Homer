@@ -14,6 +14,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import {
   HostContentValidator,
   MAX_VALIDATED_FILES,
+  VALIDATION_TIMEOUT_MS,
   type ContentValidatorConfig,
   type ProcessResult,
   type Processes,
@@ -63,6 +64,8 @@ interface Fakes {
   agentsFail?: number;
   /** What markdownlint-cli2 prints on stdout. Default: the banner for one linted file. */
   lintStdout?: string;
+  /** Milliseconds each program takes on the fake clock. */
+  runMs?: number;
 }
 
 /** markdownlint-cli2 0.24.2's stdout for one linted file; findings go to stderr. */
@@ -78,12 +81,13 @@ const LINTED = [
  * Fake git, markdownlint-cli2 (run as Node plus its script) and bash. A file holding `bad lint`
  * fails markdownlint.
  */
-function fakeProcesses(lintScript: string, fakes: Fakes = {}) {
+function fakeProcesses(lintScript: string, fakes: Fakes, clock: { now: number }) {
   const calls: Call[] = [];
   const processes: Processes = {
     async run(command, args, options: RunOptions = {}): Promise<ProcessResult> {
       const call: Call = { command, args, cwd: options.cwd, timeoutMs: options.timeoutMs };
       calls.push(call);
+      clock.now += fakes.runMs ?? 0;
       const exit = (code: number, stdout = "") => ({ code, stdout, stderr: "" });
       if (command === "git") {
         if ((fakes.git ?? 0) !== 0) return exit(fakes.git ?? 128);
@@ -129,8 +133,9 @@ async function setup(fakes: Fakes = {}, script: string | null = SCRIPT) {
     markdownlintScript: join(root, "tools", "markdownlint-cli2-bin.mjs"),
     agentsMdCheck,
   };
-  const fake = fakeProcesses(config.markdownlintScript, fakes);
-  const validator = new HostContentValidator(config, fake.processes);
+  const clock = { now: 0 };
+  const fake = fakeProcesses(config.markdownlintScript, fakes, clock);
+  const validator = new HostContentValidator(config, fake.processes, () => clock.now);
   const leftovers = () => readdir(workRoot);
   return { root, config, validator, calls: fake.calls, leftovers };
 }
@@ -262,6 +267,20 @@ describe("the host content validator", () => {
       expect(s.calls).toEqual([]);
     },
   );
+
+  test("every program gets its own limit or the time left, and the deadline ends the call", async () => {
+    // Each program takes 130 s, so the third has 40 s left and the fourth none.
+    const s = await setup({ runMs: 130_000 });
+    await expect(s.validator.validate([context, guide, agents])).rejects.toThrow(
+      "validation deadline exceeded",
+    );
+    expect(s.calls.map((c) => c.timeoutMs)).toEqual([
+      30_000,
+      30_000,
+      VALIDATION_TIMEOUT_MS - 2 * 130_000,
+    ]);
+    expect(await s.leftovers()).toEqual([]);
+  });
 
   test("a path given twice throws", async () => {
     const s = await setup();
