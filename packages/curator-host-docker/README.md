@@ -53,6 +53,40 @@ const receipt = await runCurator({ host, inputs, validator, publisher }, request
 5. `cleanup()` removes the containers, the network and the folders, and fails if
    any are left.
 
+## Content validator
+
+`HostContentValidator` implements the core's `ContentValidator`. Pass it to
+`runCurator` as `validator`.
+
+```ts
+import { HostContentValidator } from "@zs-home/curator-host-docker";
+
+const validator = new HostContentValidator({
+  runnerClone: "/home/curator/curator/clone",
+  workRoot: "/home/curator/curator/runs",
+  markdownlintCommand: "/home/curator/curator/tools/node_modules/.bin/markdownlint-cli2",
+  agentsMdCheck: "/home/curator/curator/tools/check-agents-md.sh",
+});
+```
+
+For each run with accepted changes, it:
+
+1. Reads `.markdownlint-cli2.yaml` and `agent-context.pin.json` with `git show` from
+   `origin/main` in the runner's clone, never from the agent's folder.
+2. Refuses any path that is not a plain ASCII `.md` name inside the repository.
+3. Writes the accepted contents to a fresh folder under `workRoot`, and the trusted
+   configuration beside it.
+4. Runs `markdownlint-cli2` once per file, in that folder, so no configuration in
+   it can apply. Exit 1 reports the file as a `markdownlint` failure.
+5. When `AGENTS.md` changed, hashes `agentsMdCheck`, and runs those exact bytes with
+   `bash` only if the hash matches the pin. Exit 1 reports an `agents_md` failure.
+6. Removes the folder, whatever happened.
+
+A pin mismatch, a missing script, a failed `git show`, or any other exit code
+throws, and the core records `validation_failed`. Install both tools as the
+[curator host runbook](../../docs/deployment/curator-host.md) says; neither is an
+npm dependency of Homer.
+
 ## Harness images
 
 Each image is pinned by digest, carries the label `homer.curator.harness-version`,

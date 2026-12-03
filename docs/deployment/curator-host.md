@@ -92,7 +92,49 @@ carries the label `homer.curator.harness-version` and reads `CURATOR_PROVIDER`,
 `CURATOR_MODEL`, `CURATOR_BASE_URL` and its provider's credential from the
 environment.
 
-## 6. Staying up for the 02:00 run
+## 6. Content checks
+
+Before the runner opens a pull request, it lints the accepted files with
+`markdownlint-cli2` and checks a changed `AGENTS.md` with the pinned
+`check-agents-md.sh`. Both run on the host, never in a container. Their
+configuration and the pin come from the runner's clone at `origin/main`, never from
+the agent's folder.
+
+1. Install `markdownlint-cli2` at the version Homer's Docs workflow uses, 0.24.2,
+   into a folder of its own:
+
+   ```sh
+   mkdir -p ~/curator/tools
+   npm install --prefix ~/curator/tools --ignore-scripts markdownlint-cli2@0.24.2
+   ```
+
+2. Fetch `check-agents-md.sh` at the Context Pin's commit:
+
+   ```sh
+   commit="$(git -C ~/curator/clone show origin/main:agent-context.pin.json \
+     | python3 -c 'import json,sys;print(json.load(sys.stdin)["commit"])')"
+   curl -sSfL -o ~/curator/tools/check-agents-md.sh \
+     "https://raw.githubusercontent.com/Zero-State-LLC/agent-context/$commit/scripts/check-agents-md.sh"
+   chmod 444 ~/curator/tools/check-agents-md.sh
+   ```
+
+3. Check that `sha256sum ~/curator/tools/check-agents-md.sh` prints the hash listed
+   for `scripts/check-agents-md.sh` in `agent-context.pin.json`. If it does not,
+   delete the file and stop.
+4. In the validator's configuration on the host, set:
+
+   | Setting | Value |
+   | --- | --- |
+   | `runnerClone` | `~/curator/clone`, as an absolute path, the same as the adapter's |
+   | `workRoot` | `~/curator/runs`, as an absolute path |
+   | `markdownlintCommand` | The absolute path of `~/curator/tools/node_modules/.bin/markdownlint-cli2` |
+   | `agentsMdCheck` | The absolute path of `~/curator/tools/check-agents-md.sh` |
+
+The runner hashes the script before each use. When the pin changes on `main`, repeat
+steps 2 and 3. Until then, a run that changes `AGENTS.md` fails with
+`validation_failed` and opens no pull request.
+
+## 7. Staying up for the 02:00 run
 
 - Set the Windows power plan so the machine never sleeps while plugged in.
 - Set Windows Update active hours to cover the nightly run.
@@ -103,7 +145,7 @@ environment.
 A missed run is not lost work. The spec has Homer raise a missed-run alert, and
 Run now is always available.
 
-## 7. Check
+## 8. Check
 
 - `docker network create --internal --subnet 172.31.250.0/24 curator-check` then
   `docker network rm curator-check`. If the subnet overlaps another network, set a

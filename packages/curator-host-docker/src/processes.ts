@@ -14,6 +14,11 @@ export interface RunOptions {
   /** Extra environment variables for this call only. */
   readonly env?: Readonly<Record<string, string>>;
   readonly timeoutMs?: number;
+  /**
+   * The child's working folder. Default: the runner's. Set it for a tool that reads
+   * configuration from its working folder, so only a folder the runner controls is read.
+   */
+  readonly cwd?: string;
 }
 
 /** A long-running child with piped standard input and output. */
@@ -59,6 +64,7 @@ export const nodeProcesses: Processes = {
         stdio: ["ignore", "pipe", "pipe"],
         shell: false,
         ...(options.timeoutMs === undefined ? {} : { timeout: options.timeoutMs }),
+        ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
       });
       let stdout = "";
       let stderr = "";
@@ -80,6 +86,7 @@ export const nodeProcesses: Processes = {
       env: childEnv(options.env),
       stdio: ["pipe", "pipe", "ignore"],
       shell: false,
+      ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
     });
     child.stdout.setEncoding("utf8");
     const exited = new Promise<number>((resolve) => {
