@@ -1,7 +1,7 @@
 /**
  * The `curator.profile_switched` Activity Event for one recorded switch. Contract:
- * specs/knowledge-loop/spec.md, "Activity Event additions". Built but not yet appended:
- * `homer-catalog` passes no `SwitchEventPort`, so wiring the Event Ledger is a separate decision.
+ * specs/knowledge-loop/spec.md, "Activity Event additions". Built from the store's history row,
+ * so it can always be rebuilt; nothing appends it to the Event Ledger yet.
  */
 import {
   BUILD_VERSION,
@@ -9,11 +9,6 @@ import {
   type ActivityEvent,
 } from "@zs-home/shared-contracts/workers";
 import type { RecordedSwitch } from "./curator-profile-store.js";
-
-/** Where a built switch event goes. Resolves only once the event is recorded. */
-export interface SwitchEventPort {
-  append(event: ActivityEvent): Promise<void>;
-}
 
 /** The operator's Identity Binding. Without one the event is Unattributed. */
 export interface SwitchActorBinding {

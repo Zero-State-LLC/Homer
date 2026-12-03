@@ -18,7 +18,6 @@ import {
   readJsonBody,
   readOnlyPage,
 } from "./catalog-http.js";
-import { buildProfileSwitchedEvent, type SwitchEventPort } from "./curator-profile-events.js";
 import type { CuratorProfileCatalogObject } from "./curator-profile-store.js";
 import { json } from "./http.js";
 
@@ -134,12 +133,10 @@ function changed(result: ProfileChange, body: (snapshot: CuratorProfileSnapshot)
   return json(body(result.snapshot), 200, result.snapshot.revision);
 }
 
-/** `events` is the Event Ledger seam for switches; `homer-catalog` does not pass one yet. */
 export async function handleCuratorProfiles(
   request: Request,
   env: CuratorProfilesEnv,
   key?: JWTVerifyGetKey,
-  events?: SwitchEventPort,
 ): Promise<Response> {
   const url = new URL(request.url);
   const view = url.pathname === CURATOR_PROFILES_VIEW_PATH;
@@ -179,22 +176,9 @@ export async function handleCuratorProfiles(
 
   const profileId = switchTarget(body);
   if (profileId === undefined) return json({ error: "invalid_request" }, 400);
-  let result: ProfileChange;
   try {
-    result = await store.switchActive(expected, profileId, principal);
+    return changed(await store.switchActive(expected, profileId, principal), activeBody);
   } catch {
     return json({ error: "catalog_unavailable" }, 503);
   }
-  if (result.ok && events) {
-    try {
-      const recorded = await store.recordedSwitch(result.snapshot.revision);
-      if (recorded === null) throw new Error("switch_not_recorded");
-      const viewUrl = new URL(CURATOR_PROFILES_VIEW_PATH, url.origin).href;
-      await events.append(buildProfileSwitchedEvent(recorded, { viewUrl }));
-    } catch {
-      // The switch is committed and its history row can rebuild the same event later.
-      return json({ error: "event_append_failed", revision: result.snapshot.revision }, 503);
-    }
-  }
-  return changed(result, activeBody);
 }

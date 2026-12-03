@@ -3,11 +3,11 @@ import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
 import { beforeAll, expect, it } from "vitest";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWTVerifyGetKey } from "jose";
 import { openEventLedger } from "@zs-home/event-ledger";
-import { validateActivityEvent, type ActivityEvent } from "@zs-home/shared-contracts/workers";
+import { validateActivityEvent } from "@zs-home/shared-contracts/workers";
 import type { CuratorProfileInput } from "@zs-home/curator-runner/profiles";
 import { handleRequest, type Env } from "../src/index.js";
 import { buildProfileSwitchedEvent } from "../src/curator-profile-events.js";
-import { handleCuratorProfiles, profileListing } from "../src/curator-profiles.js";
+import { profileListing } from "../src/curator-profiles.js";
 
 let privateKey: CryptoKey;
 let key: JWTVerifyGetKey;
@@ -290,7 +290,7 @@ it("keeps one concurrent winner and immutable history across restart", async () 
   });
 });
 
-it("builds a valid switch event shaped like the contract fixture, and appends none without a port", async () => {
+it("builds a valid switch event shaped like the contract fixture, and appends nothing to the Event Ledger", async () => {
   const e = testEnv(),
     admin = await token();
   const ledger = openEventLedger(env.EVENT_LEDGER);
@@ -303,7 +303,11 @@ it("builds a valid switch event shaped like the contract fixture, and appends no
   expect(await store(e).recordedSwitch(2)).toBeNull();
   const recorded = await store(e).recordedSwitch(3);
   if (recorded === null) throw new Error("switch not recorded");
-  expect(recorded).toMatchObject({ revision: 3, from: null, to: hermes.id });
+  expect(recorded).toEqual({
+    revision: 3,
+    principalDigest: expect.stringMatching(/^[a-f0-9]{64}$/) as string,
+    recordedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/) as string,
+  });
   const event = buildProfileSwitchedEvent(recorded, { viewUrl: `https://homer.example${VIEW}` });
   expect(validateActivityEvent(event).ok).toBe(true);
   // activity-event-v3-homer-curator-profile-switched.json, with this switch's values.
@@ -350,53 +354,4 @@ it("builds a valid switch event shaped like the contract fixture, and appends no
       "invalid_view_url",
     );
   }
-});
-
-it("appends exactly the recorded switch's event when given a port", async () => {
-  const e = testEnv(),
-    admin = await token();
-  const appended: ActivityEvent[] = [];
-  const port = {
-    append: (event: ActivityEvent) => {
-      appended.push(event);
-      return Promise.resolve();
-    },
-  };
-  await handleCuratorProfiles(put(admin, { profiles: [hermes] }, '"0"'), e, key, port);
-  expect(appended).toEqual([]);
-  await qualify(e, hermes.id, 1);
-  const switched = await handleCuratorProfiles(
-    put(admin, { profileId: hermes.id }, '"2"', ACTIVE),
-    e,
-    key,
-    port,
-  );
-  expect(switched.status).toBe(200);
-  expect(appended.map((event) => event.eventKey)).toEqual(["homer:curator.profile_switched:3"]);
-  const failing = { append: () => Promise.reject(new Error("ledger down")) };
-  await handleRequest(put(admin, { profiles: [hermes, codex] }, '"3"'), e, key);
-  const codexRevision = 4;
-  expect(
-    (
-      await store(e).recordQualification(
-        4,
-        {
-          profileId: codex.id,
-          revision: codexRevision,
-          harnessVersion: "0.15.2",
-          passedOn: "2026-12-01",
-        },
-        digest,
-      )
-    ).ok,
-  ).toBe(true);
-  const unrecorded = await handleCuratorProfiles(
-    put(admin, { profileId: codex.id }, '"5"', ACTIVE),
-    e,
-    key,
-    failing,
-  );
-  expect(unrecorded.status).toBe(503);
-  expect(await unrecorded.json()).toEqual({ error: "event_append_failed", revision: 6 });
-  expect(await store(e).recordedSwitch(6)).toMatchObject({ from: hermes.id, to: codex.id });
 });

@@ -15,8 +15,6 @@ type Operation = "replace" | "switch" | "qualify";
 export interface RecordedSwitch {
   /** The catalog revision the switch wrote. */
   readonly revision: number;
-  readonly from: string | null;
-  readonly to: string;
   readonly principalDigest: string;
   readonly recordedAt: string;
 }
@@ -98,16 +96,8 @@ export class CuratorProfileCatalogObject extends DurableObject<unknown> {
         revision,
       )
       .toArray()[0];
-    const after = row ? this.readRevision(revision) : null;
-    const before = row ? this.readRevision(revision - 1) : null;
-    if (!row || after?.active == null || before === null) return null;
-    return {
-      revision,
-      from: before.active,
-      to: after.active,
-      principalDigest: row.principal_digest,
-      recordedAt: row.recorded_at,
-    };
+    if (!row) return null;
+    return { revision, principalDigest: row.principal_digest, recordedAt: row.recorded_at };
   }
 
   /** Re-checks the stored snapshot, so a bad row never reaches a caller. */
