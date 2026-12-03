@@ -229,7 +229,11 @@ describe("limits", () => {
       { host: "Curator_1" },
       { permissionPolicy: "anything" },
       { model: "has space" },
+      { model: `<script>alert("x")</script>` },
+      { model: "-starts-with-dash" },
       { harnessVersion: "" },
+      { harnessVersion: "@1.0" },
+      { harnessVersion: "1.0/beta" },
       { schedule: { cron: "0 2 * *", timeZone: "America/Los_Angeles" } },
       { schedule: { cron: "0 2 * * MON", timeZone: "America/Los_Angeles" } },
       { schedule: { cron: "0 2 * * *", timeZone: "UTC" } },
@@ -240,6 +244,39 @@ describe("limits", () => {
     expect(replace([{ ...hermes, revision: 9 }])).toBe("invalid_profiles");
     expect(replace([hermes, hermes])).toBe("duplicate_profile");
     expect(refusal(replaceProfiles(EMPTY_CURATOR_PROFILES, 0, [hermes]))).toBe("invalid_profiles");
+  });
+
+  it("accepts only schedules that can fire", () => {
+    const cron = (expression: string) =>
+      replace([{ ...hermes, schedule: { ...hermes.schedule, cron: expression } }]);
+    for (const expression of [
+      "60 2 * * *",
+      "0 24 * * *",
+      "0 2 0 * *",
+      "0 2 32 * *",
+      "0 2 * 0 *",
+      "0 2 * 13 *",
+      "0 2 * * 8",
+      "5-1 * * * *",
+      "*/0 * * * *",
+      "1,,2 * * * *",
+      "0  2 * * *",
+      "*-5 * * * *",
+    ]) {
+      expect(cron(expression), expression).toBe("invalid_profiles");
+    }
+    for (const expression of ["*/15 0-6 1,15 */2 7", "59 23 31 12 0", "0 2 * * 1-5/2"]) {
+      expect(cron(expression), expression).toBe("accepted");
+    }
+  });
+
+  it("accepts the model and version ids providers use", () => {
+    for (const model of ["@cf/nvidia/nemotron-3-120b-a12b", "qwen2.5-coder:32b", "gpt-5.1"]) {
+      expect(replace([{ ...hermes, model }]), model).toBe("accepted");
+    }
+    for (const harnessVersion of ["0.15.2", "1.0.0-beta.1+build_7"]) {
+      expect(replace([{ ...hermes, harnessVersion }]), harnessVersion).toBe("accepted");
+    }
   });
 
   it("holds at most 50 options, which fit in 64 KiB at every field's longest", () => {

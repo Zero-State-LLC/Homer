@@ -15,7 +15,7 @@ export const MAX_CURATOR_PROFILES = 50;
 export const MAX_CURATOR_PROFILE_BYTES = 64 * 1024;
 
 export interface CuratorSchedule {
-  /** Five cron fields, checked for shape only. */
+  /** Five cron fields, each value in its field's range when saved. */
   readonly cron: string;
   readonly timeZone: typeof CURATOR_TIME_ZONE;
 }
@@ -92,9 +92,43 @@ const STORED_KEYS = [...INPUT_KEYS, "revision", "qualification"];
 const PROFILE_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 /** The fleet's `MACHINE_ID` shape (`@zs-home/shared-contracts`), which this package does not load. */
 const MACHINE_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
-const CRON_FIELD = /^[0-9*/,-]+$/;
-/** Printable ASCII with no space, so a version or model id never carries markup or a newline. */
-const TOKEN = /^[\x21-\x7e]+$/;
+/**
+ * Letters, digits and a few separators, so neither carries a space, a newline or an HTML special
+ * character. A model id may start with `@`, as Workers AI ids (`@cf/...`) do.
+ */
+const HARNESS_VERSION = /^[A-Za-z0-9][A-Za-z0-9.+_-]{0,63}$/;
+const MODEL = /^[A-Za-z0-9@][A-Za-z0-9._:/@+-]{0,199}$/;
+/** One comma-separated cron item: `*`, `n` or `a-b`, optionally `/step`. */
+const CRON_ITEM = /^(?:\*|(\d+)(?:-(\d+))?)(?:\/(\d+))?$/;
+/** Minute, hour, day of month, month and day of week (0 and 7 are both Sunday). */
+const CRON_RANGES: readonly (readonly [number, number])[] = [
+  [0, 59],
+  [0, 23],
+  [1, 31],
+  [1, 12],
+  [0, 7],
+];
+
+/** Five fields whose every value is in range, so the schedule can fire. */
+function validCron(cron: string): boolean {
+  const fields = cron.split(" ");
+  return (
+    fields.length === CRON_RANGES.length &&
+    fields.every((field, index) => {
+      const [min, max] = CRON_RANGES[index] ?? [0, -1];
+      return field.split(",").every((item) => {
+        const match = CRON_ITEM.exec(item);
+        if (!match) return false;
+        const [, from, to, step] = match;
+        if (step !== undefined && Number(step) < 1) return false;
+        if (from === undefined) return true;
+        const first = Number(from);
+        const last = to === undefined ? first : Number(to);
+        return first >= min && last <= max && first <= last;
+      });
+    })
+  );
+}
 /** Length caps, which hold for stored data as well as operator input. */
 const MAX_CHARS = { harness: 64, harnessVersion: 64, model: 200, host: 64, cron: 100 } as const;
 
@@ -173,13 +207,11 @@ function parseShape(item: unknown, keys: readonly string[]) {
 /** What an operator may save now: the harness catalog, the host shape and the value shapes. */
 function parseInput(item: unknown): CuratorProfileInput {
   const fields = parseShape(item, INPUT_KEYS);
-  const cron = fields.schedule.cron.split(" ");
   if (
-    !TOKEN.test(fields.harnessVersion) ||
-    !TOKEN.test(fields.model) ||
+    !HARNESS_VERSION.test(fields.harnessVersion) ||
+    !MODEL.test(fields.model) ||
     !MACHINE_ID.test(fields.host) ||
-    cron.length !== 5 ||
-    !cron.every((field) => CRON_FIELD.test(field))
+    !validCron(fields.schedule.cron)
   ) {
     throw new Refused("invalid_profiles");
   }

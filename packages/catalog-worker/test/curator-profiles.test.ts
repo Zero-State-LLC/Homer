@@ -7,7 +7,7 @@ import { validateActivityEvent, type ActivityEvent } from "@zs-home/shared-contr
 import type { CuratorProfileInput } from "@zs-home/curator-runner/profiles";
 import { handleRequest, type Env } from "../src/index.js";
 import { buildProfileSwitchedEvent } from "../src/curator-profile-events.js";
-import { handleCuratorProfiles } from "../src/curator-profiles.js";
+import { handleCuratorProfiles, profileListing } from "../src/curator-profiles.js";
 
 let privateKey: CryptoKey;
 let key: JWTVerifyGetKey;
@@ -206,11 +206,38 @@ it("switches only to a qualified option, once the store has recorded its Qualifi
   expect(await redefined.json()).toEqual({ error: "active_profile_changed" });
 });
 
-it("lists options read-only, with Qualification and the active one, escaped, behind strict headers", async () => {
+it("escapes every stored value in the listing", () => {
+  const markup = `<script>alert("x")</script>`;
+  const html = profileListing({
+    version: 1,
+    revision: 1,
+    active: null,
+    profiles: [
+      {
+        ...hermes,
+        id: "hermes-cloudflare",
+        harness: markup,
+        harnessVersion: `"><img src=x>`,
+        model: markup,
+        host: "a&b",
+        schedule: { cron: `<b>`, timeZone: "America/Los_Angeles" },
+        revision: 1,
+        qualification: { revision: 1, harnessVersion: `"><img src=x>`, passedOn: "<i>" },
+      },
+    ],
+  });
+  expect(html).not.toContain("<script>");
+  expect(html).not.toContain("<img");
+  expect(html).not.toContain("<b>");
+  expect(html).not.toContain("<i>");
+  expect(html).toContain("&#60;script&#62;alert(&#34;x&#34;)");
+  expect(html).toContain("a&#38;b");
+});
+
+it("lists options read-only, with Qualification and the active one, behind strict headers", async () => {
   const e = testEnv(),
     admin = await token();
-  const model = `<script>alert("x")</script>`;
-  await handleRequest(put(admin, { profiles: [hermes, { ...codex, model }] }, '"0"'), e, key);
+  await handleRequest(put(admin, { profiles: [hermes, codex] }, '"0"'), e, key);
   await qualify(e, hermes.id, 1);
   await handleRequest(put(admin, { profileId: hermes.id }, '"2"', ACTIVE), e, key);
   const response = await handleRequest(request(admin, { path: VIEW }), e, key);
@@ -220,8 +247,7 @@ it("lists options read-only, with Qualification and the active one, escaped, beh
   expect(response.headers.get("Content-Security-Policy")).not.toContain("script-src");
   expect(response.headers.get("X-Frame-Options")).toBe("DENY");
   const html = await response.text();
-  expect(html).not.toContain("<script>");
-  expect(html).toContain("&#60;script&#62;");
+  expect(html).not.toContain("<script");
   expect(html).not.toContain("<form");
   expect(html).toContain("Catalog revision 3.");
   expect(html).toMatch(/hermes-cloudflare.*Qualified on 2026-11-30<\/td><td>Active</s);
