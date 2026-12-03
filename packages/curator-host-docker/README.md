@@ -75,9 +75,12 @@ For each run with accepted changes, it:
    `origin/main` in the runner's clone, never from the agent's folder.
 2. Refuses any path that is not a plain ASCII `.md` name inside the repository.
 3. Writes the accepted contents to a fresh folder under `workRoot`, and the trusted
-   configuration beside it.
+   configuration beside it, with `noInlineConfig: true` added so a
+   `markdownlint-disable` comment in the contents changes nothing.
 4. Runs `markdownlint-cli2` once per file, in that folder, so no configuration in
-   it can apply. Exit 1 reports the file as a `markdownlint` failure.
+   it can apply. Exit 1 reports the file as a `markdownlint` failure. A run that
+   does not print `Linting: 1 file` skipped the file, for example through the
+   configuration's `ignores`, and throws.
 5. When `AGENTS.md` changed, hashes `agentsMdCheck`, and runs those exact bytes with
    `bash` only if the hash matches the pin. Exit 1 reports an `agents_md` failure.
 6. Removes the folder, whatever happened.

@@ -51,6 +51,22 @@ function pinnedHash(pinJson: string): string {
   return hash;
 }
 
+/**
+ * Main's configuration plus `noInlineConfig: true`, so a `<!-- markdownlint-disable -->` in the
+ * agent's content cannot switch rules off. If main ever sets `noInlineConfig` itself, the
+ * duplicate key makes markdownlint-cli2 exit 2, which throws: it fails closed.
+ */
+function lockedLintConfig(mainConfig: string): string {
+  return `${mainConfig}\nnoInlineConfig: true\n`;
+}
+
+/**
+ * The banner line markdownlint-cli2 0.24.2 prints on stdout when it lints the one file it was
+ * given. Without it, the file was skipped, for example by the configuration's `ignores`, so a
+ * zero exit proves nothing.
+ */
+const LINTED_ONE_FILE = /^Linting: 1 file$/m;
+
 /** Exit 0 passes and 1 fails; anything else means the tool could not decide, so it throws. */
 function passed(tool: string, code: number): boolean {
   if (code === 0) return true;
@@ -109,7 +125,7 @@ export class HostContentValidator implements ContentValidator {
       await mkdir(content, { mode: 0o700 });
       await mkdir(trusted, { mode: 0o700 });
       const configPath = join(trusted, MARKDOWNLINT_CONFIG);
-      await writeFile(configPath, lintConfig, { mode: 0o400 });
+      await writeFile(configPath, lockedLintConfig(lintConfig), { mode: 0o400 });
       for (const file of files) {
         const target = join(content, file.path);
         await mkdir(dirname(target), { recursive: true, mode: 0o700 });
@@ -124,6 +140,7 @@ export class HostContentValidator implements ContentValidator {
           ["--config", configPath, path],
           { cwd: content },
         );
+        if (!LINTED_ONE_FILE.test(lint.stdout)) throw new Error("markdownlint-cli2 skipped a file");
         if (!passed("markdownlint-cli2", lint.code)) failures.push({ path, check: "markdownlint" });
       }
 

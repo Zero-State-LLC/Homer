@@ -59,7 +59,18 @@ interface Fakes {
   lintCrash?: number;
   /** Exit code of the AGENTS.md check when the file has no Escalation heading. */
   agentsFail?: number;
+  /** What markdownlint-cli2 prints on stdout. Default: the banner for one linted file. */
+  lintStdout?: string;
 }
+
+/** markdownlint-cli2 0.24.2's stdout for one linted file; findings go to stderr. */
+const LINTED = [
+  "markdownlint-cli2 v0.24.2 (markdownlint v0.42.2)",
+  "Finding: CONTEXT.md !**/node_modules/**",
+  "Linting: 1 file",
+  "Summary: 0 issues in 0 files",
+  "",
+].join("\n");
 
 /** Fake git, markdownlint-cli2 and bash. A file holding `bad lint` fails markdownlint. */
 function fakeProcesses(lintCommand: string, fakes: Fakes = {}) {
@@ -84,7 +95,7 @@ function fakeProcesses(lintCommand: string, fakes: Fakes = {}) {
         call.folder = await listFiles(options.cwd ?? "");
         const text = await readFile(join(options.cwd ?? "", args[2] ?? ""), "utf8");
         if (text.includes("crash")) return exit(fakes.lintCrash ?? 2);
-        return exit(text.includes("bad lint") ? 1 : 0);
+        return exit(text.includes("bad lint") ? 1 : 0, fakes.lintStdout ?? LINTED);
       }
       if (command === "bash") {
         call.script = await readFile(args[0] ?? "", "utf8");
@@ -177,7 +188,8 @@ describe("the host content validator", () => {
     const lints = s.calls.filter((c) => c.command === s.config.markdownlintCommand);
     expect(lints).toHaveLength(3);
     for (const lint of lints) {
-      expect(lint.config).toBe(TRUSTED_CONFIG);
+      // Main's exact text, then inline directives in the agent's content are switched off.
+      expect(lint.config).toBe(`${TRUSTED_CONFIG}\nnoInlineConfig: true\n`);
       // The configuration sits outside the folder the tool runs in and reads.
       expect(relative(lint.cwd ?? "", lint.args[1] ?? "").startsWith("..")).toBe(true);
       expect(lint.folder).toEqual(["AGENTS.md", "CONTEXT.md", "docs/agents/buzz.md"]);
@@ -193,6 +205,16 @@ describe("the host content validator", () => {
   ])("a tool error throws: %s", async (_name, fakes, file) => {
     const s = await setup(fakes);
     await expect(s.validator.validate([file])).rejects.toThrow();
+  });
+
+  test.each([
+    ["the file was skipped", "markdownlint-cli2 v0.24.2\nLinting: 0 files\nSummary: 0 issues\n"],
+    ["the banner is missing", ""],
+  ])("a zero exit without linting the file throws: %s", async (_name, lintStdout) => {
+    const s = await setup({ lintStdout });
+    const ignored = { path: "docs/agents/node_modules/x.md", contents: "# X\n" };
+    await expect(s.validator.validate([ignored])).rejects.toThrow(/skipped a file/);
+    expect(await s.leftovers()).toEqual([]);
   });
 
   test.each(["../x.md", ".hidden.md", "docs/.markdownlint.md", "/abs.md", "x.txt", "a//b.md", ""])(
