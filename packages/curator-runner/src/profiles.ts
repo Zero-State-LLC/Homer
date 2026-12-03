@@ -70,17 +70,6 @@ export type ProfileChange =
   | { readonly ok: true; readonly snapshot: CuratorProfileSnapshot }
   | { readonly ok: false; readonly reason: ProfileRefusal };
 
-/** The catalogs an option is checked against. A parameter only so tests can widen them. */
-export interface ProfileRules {
-  readonly harnessProviders: Readonly<Record<string, readonly ProviderId[]>>;
-  readonly policies: readonly string[];
-}
-
-export const PROFILE_RULES: ProfileRules = {
-  harnessProviders: HARNESS_PROVIDERS,
-  policies: ["curator-default"],
-};
-
 export const EMPTY_CURATOR_PROFILES: CuratorProfileSnapshot = {
   version: 1,
   revision: 0,
@@ -89,7 +78,7 @@ export const EMPTY_CURATOR_PROFILES: CuratorProfileSnapshot = {
 };
 
 /** A change to any of these clears Qualification; a schedule change does not. */
-const QUALIFYING_FIELDS = [
+export const QUALIFYING_FIELDS = [
   "harness",
   "harnessVersion",
   "provider",
@@ -104,9 +93,10 @@ const PROFILE_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 /** The fleet's `MACHINE_ID` shape (`@zs-home/shared-contracts`), which this package does not load. */
 const MACHINE_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const CRON_FIELD = /^[0-9*/,-]+$/;
-const MAX_CRON_CHARS = 100;
 /** Printable ASCII with no space, so a version or model id never carries markup or a newline. */
 const TOKEN = /^[\x21-\x7e]+$/;
+/** Length caps, which hold for stored data as well as operator input. */
+const MAX_CHARS = { harness: 64, harnessVersion: 64, model: 200, host: 64, cron: 100 } as const;
 
 class Refused extends Error {
   readonly reason: ProfileRefusal;
@@ -126,8 +116,8 @@ function keysWithin(value: Record<string, unknown>, allowed: readonly string[]):
   return Object.keys(value).every((key) => allowed.includes(key));
 }
 
-function token(value: unknown, max: number): value is string {
-  return typeof value === "string" && value.length <= max && TOKEN.test(value);
+function text(value: unknown, max: number): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= max;
 }
 
 function revisionNumber(value: unknown, min: number): value is number {
@@ -140,62 +130,68 @@ function calendarDate(value: unknown): value is string {
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
-function parseSchedule(value: unknown): CuratorSchedule {
-  const schedule = record(value);
-  const cron = schedule?.cron;
-  const fields = typeof cron === "string" && cron.length <= MAX_CRON_CHARS ? cron.split(" ") : [];
-  if (
-    !schedule ||
-    !keysWithin(schedule, ["cron", "timeZone"]) ||
-    fields.length !== 5 ||
-    !fields.every((field) => CRON_FIELD.test(field)) ||
-    schedule.timeZone !== CURATOR_TIME_ZONE
-  ) {
-    throw new Refused("invalid_profiles");
-  }
-  return { cron: fields.join(" "), timeZone: CURATOR_TIME_ZONE };
-}
+const isProviderId = (value: string): value is ProviderId => Object.hasOwn(PROVIDERS, value);
 
-/** The operator-supplied fields of one option, in a fixed key order. */
-function parseInput(item: unknown, keys: readonly string[], rules: ProfileRules) {
+/**
+ * The shape every option has, stored or submitted: its types, the id pattern and the length caps.
+ * It never consults the harness catalog, so a harness retired later still reads back.
+ */
+function parseShape(item: unknown, keys: readonly string[]) {
   const value = record(item);
+  const schedule = record(value?.schedule);
   if (
     !value ||
     !keysWithin(value, keys) ||
     typeof value.id !== "string" ||
     !PROFILE_ID.test(value.id) ||
-    typeof value.harness !== "string" ||
-    !token(value.harnessVersion, 64) ||
+    !text(value.harness, MAX_CHARS.harness) ||
+    !text(value.harnessVersion, MAX_CHARS.harnessVersion) ||
     typeof value.provider !== "string" ||
-    !token(value.model, 200) ||
-    typeof value.host !== "string" ||
-    !MACHINE_ID.test(value.host) ||
-    typeof value.permissionPolicy !== "string" ||
-    !rules.policies.includes(value.permissionPolicy)
+    !text(value.model, MAX_CHARS.model) ||
+    !text(value.host, MAX_CHARS.host) ||
+    value.permissionPolicy !== "curator-default" ||
+    !schedule ||
+    !keysWithin(schedule, ["cron", "timeZone"]) ||
+    !text(schedule.cron, MAX_CHARS.cron) ||
+    schedule.timeZone !== CURATOR_TIME_ZONE
   ) {
     throw new Refused("invalid_profiles");
   }
-  const supported = Object.hasOwn(rules.harnessProviders, value.harness)
-    ? rules.harnessProviders[value.harness]
-    : undefined;
-  if (supported === undefined) throw new Refused("harness_unknown");
-  if (
-    !Object.hasOwn(PROVIDERS, value.provider) ||
-    !supported.includes(value.provider as ProviderId)
-  ) {
-    throw new Refused("provider_unsupported");
-  }
+  const parsedSchedule: CuratorSchedule = { cron: schedule.cron, timeZone: CURATOR_TIME_ZONE };
   return {
     id: value.id,
     harness: value.harness,
     harnessVersion: value.harnessVersion,
-    provider: value.provider as ProviderId,
+    provider: value.provider,
     model: value.model,
     host: value.host,
-    // Only `curator-default` unless a test widens `rules.policies`; runCurator refuses others.
-    permissionPolicy: value.permissionPolicy as CuratorProfile["permissionPolicy"],
-    schedule: parseSchedule(value.schedule),
+    permissionPolicy: "curator-default" as const,
+    schedule: parsedSchedule,
   };
+}
+
+/** What an operator may save now: the harness catalog, the host shape and the value shapes. */
+function parseInput(item: unknown): CuratorProfileInput {
+  const fields = parseShape(item, INPUT_KEYS);
+  const cron = fields.schedule.cron.split(" ");
+  if (
+    !TOKEN.test(fields.harnessVersion) ||
+    !TOKEN.test(fields.model) ||
+    !MACHINE_ID.test(fields.host) ||
+    cron.length !== 5 ||
+    !cron.every((field) => CRON_FIELD.test(field))
+  ) {
+    throw new Refused("invalid_profiles");
+  }
+  const supported = Object.hasOwn(HARNESS_PROVIDERS, fields.harness)
+    ? HARNESS_PROVIDERS[fields.harness]
+    : undefined;
+  if (supported === undefined) throw new Refused("harness_unknown");
+  const provider = fields.provider;
+  if (!isProviderId(provider) || !supported.includes(provider)) {
+    throw new Refused("provider_unsupported");
+  }
+  return { ...fields, provider };
 }
 
 function parseQualification(value: unknown): CuratorQualification {
@@ -204,7 +200,7 @@ function parseQualification(value: unknown): CuratorQualification {
     !qualification ||
     !keysWithin(qualification, ["revision", "harnessVersion", "passedOn"]) ||
     !revisionNumber(qualification.revision, 1) ||
-    !token(qualification.harnessVersion, 64) ||
+    !text(qualification.harnessVersion, MAX_CHARS.harnessVersion) ||
     !calendarDate(qualification.passedOn)
   ) {
     throw new Refused("invalid_qualification");
@@ -231,13 +227,13 @@ function sized(snapshot: CuratorProfileSnapshot): CuratorProfileSnapshot {
 }
 
 /**
- * A stored snapshot, checked in full. Throws on anything invalid, including an option whose
- * Qualification no longer matches it and an active option that is not qualified.
+ * A stored snapshot, checked for its shape and invariants only: types, the id pattern, length
+ * caps, revision bounds, each Qualification matching its option, a qualified active option, unique
+ * ids and the size. The harness catalog and the value rules are not re-applied, so narrowing them
+ * later never makes the history unreadable. `provider` and `permissionPolicy` must still hold
+ * values their types allow.
  */
-export function parseCuratorProfileSnapshot(
-  input: unknown,
-  rules: ProfileRules = PROFILE_RULES,
-): CuratorProfileSnapshot {
+export function parseCuratorProfileSnapshot(input: unknown): CuratorProfileSnapshot {
   const value = record(input);
   if (
     !value ||
@@ -252,12 +248,20 @@ export function parseCuratorProfileSnapshot(
   }
   const revision = value.revision;
   const profiles = (value.profiles as unknown[]).map((item): CuratorProfileOption => {
+    const fields = parseShape(item, STORED_KEYS);
     const option = record(item);
-    const fields = parseInput(item, STORED_KEYS, rules);
-    if (!option || !revisionNumber(option.revision, 1) || option.revision > revision) {
+    const provider = fields.provider;
+    if (
+      !option ||
+      !isProviderId(provider) ||
+      !revisionNumber(option.revision, 1) ||
+      option.revision > revision
+    ) {
       throw new Refused("invalid_profiles");
     }
-    if (option.qualification === undefined) return { ...fields, revision: option.revision };
+    if (option.qualification === undefined) {
+      return { ...fields, provider, revision: option.revision };
+    }
     const qualification = parseQualification(option.qualification);
     if (
       qualification.revision !== option.revision ||
@@ -265,7 +269,7 @@ export function parseCuratorProfileSnapshot(
     ) {
       throw new Refused("invalid_qualification");
     }
-    return { ...fields, revision: option.revision, qualification };
+    return { ...fields, provider, revision: option.revision, qualification };
   });
   uniqueIds(profiles);
   const active = profiles.find((profile) => profile.id === value.active);
@@ -302,7 +306,6 @@ export function replaceProfiles(
   current: CuratorProfileSnapshot,
   expectedRevision: number,
   input: unknown,
-  rules: ProfileRules = PROFILE_RULES,
 ): ProfileChange {
   return attempt(current, expectedRevision, () => {
     const body = record(input);
@@ -310,7 +313,7 @@ export function replaceProfiles(
       throw new Refused("invalid_profiles");
     }
     if (body.profiles.length > MAX_CURATOR_PROFILES) throw new Refused("too_many_profiles");
-    const inputs = (body.profiles as unknown[]).map((item) => parseInput(item, INPUT_KEYS, rules));
+    const inputs = (body.profiles as unknown[]).map(parseInput);
     uniqueIds(inputs);
     const revision = current.revision + 1;
     const profiles = inputs.map((next): CuratorProfileOption => {

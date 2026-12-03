@@ -3,7 +3,7 @@ import { HARNESS_PROVIDERS, type CuratorProfile } from "../src/index.js";
 import {
   EMPTY_CURATOR_PROFILES,
   MAX_CURATOR_PROFILES,
-  PROFILE_RULES,
+  QUALIFYING_FIELDS,
   parseCuratorProfileSnapshot,
   recordQualification,
   replaceProfiles,
@@ -135,14 +135,20 @@ describe("qualification clearing", () => {
     ["provider", { provider: "openai" }],
     ["model", { model: "@cf/meta/llama-4" }],
     ["host", { host: "galadriel" }],
-    ["permission policy", { permissionPolicy: "curator-strict" as "curator-default" }],
   ];
-  const rules = { ...PROFILE_RULES, policies: ["curator-default", "curator-strict"] };
+
+  // `curator-default` is the only policy an operator can save, so a policy change cannot be
+  // made through replaceProfiles; this pins that the policy is still a qualifying field.
+  it("treats all six fields, the permission policy included, as qualifying", () => {
+    expect([...QUALIFYING_FIELDS].sort()).toEqual(
+      ["harness", "harnessVersion", "host", "model", "permissionPolicy", "provider"].sort(),
+    );
+  });
 
   it.each(changes)("a %s change clears it and sets a new option revision", (_field, change) => {
     const qualified = qualify(saved(), hermes.id);
     const next = snapshotOf(
-      replaceProfiles(qualified, 2, { profiles: [{ ...hermes, ...change }, claude] }, rules),
+      replaceProfiles(qualified, 2, { profiles: [{ ...hermes, ...change }, claude] }),
     );
     expect(option(next, hermes.id).revision).toBe(3);
     expect(option(next, hermes.id).qualification).toBeUndefined();
@@ -276,5 +282,23 @@ describe("limits", () => {
         profiles: [{ ...first, harnessVersion: "0.16.0" }, second],
       }),
     ).toThrow();
+    expect(() =>
+      parseCuratorProfileSnapshot({ ...qualified, profiles: [{ ...first, provider: "bedrock" }] }),
+    ).toThrow();
+  });
+
+  it("still reads a stored profile whose harness the catalog no longer lists", () => {
+    const qualified = qualify(saved(), hermes.id);
+    const [first, second] = qualified.profiles;
+    const retired = { ...qualified, profiles: [first, { ...second, harness: "retired-harness" }] };
+    const stored = parseCuratorProfileSnapshot(retired);
+    expect(stored).toEqual(retired);
+    expect(
+      refusal(
+        replaceProfiles(stored, 2, {
+          profiles: [hermes, { ...claude, harness: "retired-harness" }],
+        }),
+      ),
+    ).toBe("harness_unknown");
   });
 });
