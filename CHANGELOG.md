@@ -6,6 +6,8 @@ All notable changes to Homer are recorded here. Format: [Keep a Changelog](https
 
 ### Added
 
+- The curator's content validator, `HostContentValidator` in `@zs-home/curator-host-docker` (part of ZER-56): it runs `markdownlint-cli2` on each accepted file and the pinned `check-agents-md.sh` on a changed `AGENTS.md`, on the host, in a fresh folder holding only the accepted contents, with configuration and the pin read from the runner's clone at `origin/main`. Inline `markdownlint-disable` comments are ignored. Each program has a time limit, which kills everything it started, within 5 minutes for the whole check, and one call takes at most 50 files. More files, a script that does not match the pin, a failed `git show`, a file the linter skipped, a timeout or an unexpected exit code fails the run as `validation_failed`. `markdownlint-cli2` 0.24.2 runs with the runner's own Node, from a lock file in `packages/curator-host-docker/host-tools/` that the curator host runbook installs with `npm ci --ignore-scripts`; the runbook also places and verifies the pinned script.
+
 - The Buzz channel allowlist (ZER-47, Buzz packet 3): a reviewed catalog of the Buzz channels Homer may read, in its own Durable Object in `homer-catalog`, replaced only by compare-and-swap, admitting nothing while empty and never a direct message, with a read-only admin listing.
 
 - Agent instructions for Buzz, `docs/agents/buzz.md` (ZER-49, Buzz packet 7), linked from `AGENTS.md`: how an agent asks a teammate in a Task's thread, flags missing or wrong knowledge, and runs through `buzz-acp` with its own key. It says which steps are not yet confirmed against the hosted relay.

@@ -28,3 +28,9 @@ export {
 } from "./processes.js";
 export { PROBE_SCRIPT, PROXY_PORT, PROXY_SCRIPT } from "./proxy.js";
 export { holdsSecret, lineDistance, listTreeChanges, readAcceptedFile } from "./tree.js";
+export {
+  HostContentValidator,
+  MAX_VALIDATED_FILES,
+  VALIDATION_TIMEOUT_MS,
+  type ContentValidatorConfig,
+} from "./validator.js";
