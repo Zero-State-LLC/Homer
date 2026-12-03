@@ -189,7 +189,8 @@ export async function handleCuratorProfiles(
     try {
       const recorded = await store.recordedSwitch(result.snapshot.revision);
       if (recorded === null) throw new Error("switch_not_recorded");
-      await events.append(buildProfileSwitchedEvent(recorded, { origin: url.origin }));
+      const viewUrl = new URL(CURATOR_PROFILES_VIEW_PATH, url.origin).href;
+      await events.append(buildProfileSwitchedEvent(recorded, { viewUrl }));
     } catch {
       // The switch is committed and its history row can rebuild the same event later.
       return json({ error: "event_append_failed", revision: result.snapshot.revision }, 503);

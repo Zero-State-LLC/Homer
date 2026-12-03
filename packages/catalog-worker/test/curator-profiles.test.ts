@@ -278,7 +278,7 @@ it("builds a valid switch event shaped like the contract fixture, and appends no
   const recorded = await store(e).recordedSwitch(3);
   if (recorded === null) throw new Error("switch not recorded");
   expect(recorded).toMatchObject({ revision: 3, from: null, to: hermes.id });
-  const event = buildProfileSwitchedEvent(recorded, { origin: "https://homer.example" });
+  const event = buildProfileSwitchedEvent(recorded, { viewUrl: `https://homer.example${VIEW}` });
   expect(validateActivityEvent(event).ok).toBe(true);
   // activity-event-v3-homer-curator-profile-switched.json, with this switch's values.
   expect(event).toEqual({
@@ -301,9 +301,11 @@ it("builds a valid switch event shaped like the contract fixture, and appends no
       { label: "after", url: `https://homer.example${VIEW}?revision=3` },
     ],
   });
-  expect(buildProfileSwitchedEvent(recorded, { origin: "https://homer.example" })).toEqual(event);
+  expect(buildProfileSwitchedEvent(recorded, { viewUrl: `https://homer.example${VIEW}` })).toEqual(
+    event,
+  );
   const bound = buildProfileSwitchedEvent(recorded, {
-    origin: "https://homer.example",
+    viewUrl: `https://homer.example${VIEW}`,
     binding: { actorId: "actor:danny", actorKind: "human" },
   });
   expect(bound.actor).toEqual({
@@ -311,10 +313,17 @@ it("builds a valid switch event shaped like the contract fixture, and appends no
     actorId: "actor:danny",
     actorKind: "human",
   });
-  expect(() => buildProfileSwitchedEvent(recorded, { origin: "http://homer.example" })).toThrow();
-  expect(() =>
-    buildProfileSwitchedEvent(recorded, { origin: "https://homer.example/x" }),
-  ).toThrow();
+  for (const viewUrl of [
+    `http://homer.example${VIEW}`,
+    `https://homer.example${VIEW}?revision=1`,
+    `https://homer.example${VIEW}?`,
+    `https://homer.example${VIEW}#top`,
+    VIEW,
+  ]) {
+    expect(() => buildProfileSwitchedEvent(recorded, { viewUrl }), viewUrl).toThrow(
+      "invalid_view_url",
+    );
+  }
 });
 
 it("appends exactly the recorded switch's event when given a port", async () => {

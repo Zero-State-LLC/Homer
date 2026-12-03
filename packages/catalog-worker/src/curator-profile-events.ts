@@ -9,8 +9,6 @@ import {
   type ActivityEvent,
 } from "@zs-home/shared-contracts/workers";
 import type { RecordedSwitch } from "./curator-profile-store.js";
-// A mutual import with the routes, safe because the path is read only when an event is built.
-import { CURATOR_PROFILES_VIEW_PATH } from "./curator-profiles.js";
 
 /** Where a built switch event goes. Resolves only once the event is recorded. */
 export interface SwitchEventPort {
@@ -24,8 +22,11 @@ export interface SwitchActorBinding {
 }
 
 export interface SwitchEventOptions {
-  /** The bare `https://` origin of `homer-catalog`, for the evidence links. */
-  readonly origin: string;
+  /**
+   * The absolute `https://` URL of the read-only view page, with no query or fragment. The event
+   * links each revision as `?revision=N` on it.
+   */
+  readonly viewUrl: string;
   readonly binding?: SwitchActorBinding;
 }
 
@@ -34,12 +35,16 @@ export function buildProfileSwitchedEvent(
   recorded: RecordedSwitch,
   options: SwitchEventOptions,
 ): ActivityEvent {
-  const origin = new URL(options.origin);
-  if (origin.protocol !== "https:" || origin.origin !== options.origin) {
-    throw new Error("invalid_origin");
+  const page = URL.parse(options.viewUrl);
+  // The raw check also refuses an empty `?` or `#`, which parsing keeps but reports as empty.
+  if (
+    page?.protocol !== "https:" ||
+    /[?#]/.test(options.viewUrl) ||
+    page.href !== options.viewUrl
+  ) {
+    throw new Error("invalid_view_url");
   }
-  const view = (revision: number) =>
-    `${origin.origin}${CURATOR_PROFILES_VIEW_PATH}?revision=${revision}`;
+  const view = (revision: number) => `${page.href}?revision=${revision}`;
   const event: ActivityEvent = {
     contract: "home.activity-event/v3",
     eventKey: `homer:curator.profile_switched:${recorded.revision}`,
