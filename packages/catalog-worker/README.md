@@ -46,10 +46,10 @@ nothing. Its listing page is read-only and has no script. See the
 
 The Curator Profile catalog lives in its own Durable Object (`CURATOR_PROFILES`)
 with the same immutable history, ETag and If-Match rules. `PUT` replaces every
-option with `{ "profiles": [...] }`; switching sends `{ "profileId": "<id>" }` to
-`/active`. Only a qualified option can become active, and no route records a
+profile with `{ "profiles": [...] }`; switching sends `{ "profileId": "<id>" }` to
+`/active`. Only a qualified profile can become active, and no route records a
 Qualification: only the Qualification dry run may, through the store. Its
-listing page shows each option's Qualification and which one is active, at the
+listing page shows each profile's Qualification and which one is active, at the
 latest revision or at `?revision=N`. A switch's `curator.profile_switched`
 Activity Event is built from its history row but not yet appended to the Event
 Ledger. See the [knowledge-loop spec](../../specs/knowledge-loop/spec.md),

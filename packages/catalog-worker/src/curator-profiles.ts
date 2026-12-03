@@ -51,7 +51,7 @@ const REFUSAL_STATUS: Readonly<Record<ProfileRefusal, number>> = {
   stale_qualification: 409,
 };
 
-/** The active option, or null, at the snapshot's catalog revision. */
+/** The active profile, or null, at the snapshot's catalog revision. */
 function activeBody(snapshot: CuratorProfileSnapshot) {
   return {
     revision: snapshot.revision,
@@ -62,20 +62,20 @@ function activeBody(snapshot: CuratorProfileSnapshot) {
 /** A read-only listing of one revision. Changes go through the reviewed PUT, never this page. */
 export function profileListing(snapshot: CuratorProfileSnapshot): string {
   const rows = snapshot.profiles
-    .map((option) => {
+    .map((entry) => {
       const cells = [
-        `<code>${escapeHtml(option.id)}</code>`,
-        `${escapeHtml(option.harness)} ${escapeHtml(option.harnessVersion)}`,
-        escapeHtml(option.provider),
-        `<code>${escapeHtml(option.model)}</code>`,
-        `<code>${escapeHtml(option.host)}</code>`,
-        `<code>${escapeHtml(option.schedule.cron)}</code> ${escapeHtml(option.schedule.timeZone)}`,
-        escapeHtml(option.permissionPolicy),
-        String(option.revision),
-        option.qualification
-          ? `Qualified on ${escapeHtml(option.qualification.passedOn)}`
+        `<code>${escapeHtml(entry.id)}</code>`,
+        `${escapeHtml(entry.harness)} ${escapeHtml(entry.harnessVersion)}`,
+        escapeHtml(entry.provider),
+        `<code>${escapeHtml(entry.model)}</code>`,
+        `<code>${escapeHtml(entry.host)}</code>`,
+        `<code>${escapeHtml(entry.schedule.cron)}</code> ${escapeHtml(entry.schedule.timeZone)}`,
+        escapeHtml(entry.permissionPolicy),
+        String(entry.revision),
+        entry.qualification
+          ? `Qualified on ${escapeHtml(entry.qualification.passedOn)}`
           : "Not qualified",
-        option.id === snapshot.active ? "Active" : "",
+        entry.id === snapshot.active ? "Active" : "",
       ];
       return `<tr>${cells.map((cell) => `<td>${cell}</td>`).join("")}</tr>`;
     })
@@ -128,7 +128,10 @@ function switchTarget(body: unknown): string | undefined {
     : undefined;
 }
 
-function changed(result: ProfileChange, body: (snapshot: CuratorProfileSnapshot) => unknown) {
+function changeResponse(
+  result: ProfileChange,
+  body: (snapshot: CuratorProfileSnapshot) => unknown,
+) {
   if (!result.ok) return json({ error: result.reason }, REFUSAL_STATUS[result.reason]);
   return json(body(result.snapshot), 200, result.snapshot.revision);
 }
@@ -164,20 +167,21 @@ export async function handleCuratorProfiles(
 
   const expected = expectedRevision(request);
   if (expected instanceof Response) return expected;
-  const body = await readJsonBody(request, MAX_CURATOR_PROFILE_BYTES);
-  if (body instanceof Response) return body;
+  const read = await readJsonBody(request, MAX_CURATOR_PROFILE_BYTES);
+  if (read instanceof Response) return read;
   if (!active) {
     try {
-      return changed(await store.replace(expected, body, principal), (snapshot) => snapshot);
+      const result = await store.replace(expected, read.body, principal);
+      return changeResponse(result, (snapshot) => snapshot);
     } catch {
       return json({ error: "catalog_unavailable" }, 503);
     }
   }
 
-  const profileId = switchTarget(body);
+  const profileId = switchTarget(read.body);
   if (profileId === undefined) return json({ error: "invalid_request" }, 400);
   try {
-    return changed(await store.switchActive(expected, profileId, principal), activeBody);
+    return changeResponse(await store.switchActive(expected, profileId, principal), activeBody);
   } catch {
     return json({ error: "catalog_unavailable" }, 503);
   }

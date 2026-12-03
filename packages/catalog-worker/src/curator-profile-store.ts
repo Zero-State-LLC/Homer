@@ -42,7 +42,7 @@ export class CuratorProfileCatalogObject extends DurableObject<unknown> {
     `);
   }
 
-  /** Revision 0, with no options and none active, until someone saves one. */
+  /** Revision 0, with no profiles and none active, until someone saves one. */
   read(): CuratorProfileSnapshot {
     return (
       this.snapshotRow(
@@ -76,7 +76,10 @@ export class CuratorProfileCatalogObject extends DurableObject<unknown> {
     );
   }
 
-  /** For the Qualification dry run only; no HTTP route reaches it. */
+  /**
+   * For the Qualification dry run only; no HTTP route reaches it. On `revision_conflict` the dry
+   * run re-reads and retries; `stale_qualification` is final (see `recordQualification`).
+   */
   recordQualification(
     expectedRevision: number,
     input: unknown,

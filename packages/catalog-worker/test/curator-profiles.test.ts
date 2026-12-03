@@ -174,7 +174,7 @@ it("refuses bad requests with the status and reason for each", async () => {
   expect(await (await handleRequest(request(admin), e, key)).json()).toMatchObject({ revision: 0 });
 });
 
-it("switches only to a qualified option, once the store has recorded its Qualification", async () => {
+it("switches only to a qualified profile, once the store has recorded its Qualification", async () => {
   const e = testEnv(),
     admin = await token();
   await handleRequest(put(admin, { profiles: [hermes, codex] }, '"0"'), e, key);
@@ -234,7 +234,7 @@ it("escapes every stored value in the listing", () => {
   expect(html).toContain("a&#38;b");
 });
 
-it("lists options read-only, with Qualification and the active one, behind strict headers", async () => {
+it("lists profiles read-only, with Qualification and the active one, behind strict headers", async () => {
   const e = testEnv(),
     admin = await token();
   await handleRequest(put(admin, { profiles: [hermes, codex] }, '"0"'), e, key);

@@ -37,17 +37,17 @@ function snapshotOf(change: ProfileChange): CuratorProfileSnapshot {
   return change.snapshot;
 }
 const refusal = (change: ProfileChange) => (change.ok ? "accepted" : change.reason);
-const option = (snapshot: CuratorProfileSnapshot, id: string) => {
+const entry = (snapshot: CuratorProfileSnapshot, id: string) => {
   const found = snapshot.profiles.find((profile) => profile.id === id);
-  if (!found) throw new Error(`no option ${id}`);
+  if (!found) throw new Error(`no profile ${id}`);
   return found;
 };
 
-/** Two options at catalog revision 1. */
+/** Two profiles at catalog revision 1. */
 const saved = () =>
   snapshotOf(replaceProfiles(EMPTY_CURATOR_PROFILES, 0, { profiles: [hermes, claude] }));
 const qualify = (snapshot: CuratorProfileSnapshot, id: string) => {
-  const target = option(snapshot, id);
+  const target = entry(snapshot, id);
   return snapshotOf(
     recordQualification(snapshot, snapshot.revision, {
       profileId: id,
@@ -90,14 +90,14 @@ describe("compare-and-swap", () => {
     ).toBe("revision_conflict");
   });
 
-  it("returns an option that runCurator takes unchanged", () => {
-    const profile: CuratorProfile = option(activeHermes(), hermes.id);
+  it("returns a profile that runCurator takes unchanged", () => {
+    const profile: CuratorProfile = entry(activeHermes(), hermes.id);
     expect(profile).toMatchObject({ revision: 1, harness: "hermes", provider: "cloudflare" });
   });
 });
 
 describe("only a qualified profile can become active", () => {
-  it("refuses an unqualified, unknown or already active option", () => {
+  it("refuses an unqualified, unknown or already active profile", () => {
     const current = saved();
     expect(refusal(switchActiveProfile(current, 1, hermes.id))).toBe("profile_not_qualified");
     expect(refusal(switchActiveProfile(current, 1, "missing"))).toBe("unknown_profile");
@@ -105,12 +105,12 @@ describe("only a qualified profile can become active", () => {
     expect(refusal(switchActiveProfile(active, 3, hermes.id))).toBe("already_active");
   });
 
-  it("refuses a stored snapshot whose active option is unqualified", () => {
+  it("refuses a stored snapshot whose active profile is unqualified", () => {
     expect(() => parseCuratorProfileSnapshot({ ...saved(), active: hermes.id })).toThrow();
     expect(parseCuratorProfileSnapshot(activeHermes())).toEqual(activeHermes());
   });
 
-  it("refuses removing or redefining the active option, but lets it be rescheduled", () => {
+  it("refuses removing or redefining the active profile, but lets it be rescheduled", () => {
     const active = activeHermes();
     expect(refusal(replaceProfiles(active, 3, { profiles: [claude] }))).toBe(
       "active_profile_removed",
@@ -124,7 +124,7 @@ describe("only a qualified profile can become active", () => {
       }),
     );
     expect(rescheduled.active).toBe(hermes.id);
-    expect(option(rescheduled, hermes.id).qualification?.passedOn).toBe("2026-11-30");
+    expect(entry(rescheduled, hermes.id).qualification?.passedOn).toBe("2026-11-30");
   });
 });
 
@@ -145,24 +145,24 @@ describe("qualification clearing", () => {
     );
   });
 
-  it.each(changes)("a %s change clears it and sets a new option revision", (_field, change) => {
+  it.each(changes)("a %s change clears it and sets a new profile revision", (_field, change) => {
     const qualified = qualify(saved(), hermes.id);
     const next = snapshotOf(
       replaceProfiles(qualified, 2, { profiles: [{ ...hermes, ...change }, claude] }),
     );
-    expect(option(next, hermes.id).revision).toBe(3);
-    expect(option(next, hermes.id).qualification).toBeUndefined();
-    expect(option(next, claude.id).revision).toBe(1);
+    expect(entry(next, hermes.id).revision).toBe(3);
+    expect(entry(next, hermes.id).qualification).toBeUndefined();
+    expect(entry(next, claude.id).revision).toBe(1);
   });
 
-  it("keeps it, and the option revision, through a schedule change", () => {
+  it("keeps it, and the profile revision, through a schedule change", () => {
     const qualified = qualify(saved(), hermes.id);
     const next = snapshotOf(
       replaceProfiles(qualified, 2, {
         profiles: [{ ...hermes, schedule: { ...hermes.schedule, cron: "15 1 * * *" } }, claude],
       }),
     );
-    expect(option(next, hermes.id)).toMatchObject({
+    expect(entry(next, hermes.id)).toMatchObject({
       revision: 1,
       schedule: { cron: "15 1 * * *" },
       qualification: { revision: 1, harnessVersion: "0.15.2", passedOn: "2026-11-30" },
@@ -222,7 +222,7 @@ describe("limits", () => {
   const replace = (profiles: unknown[]) =>
     refusal(replaceProfiles(EMPTY_CURATOR_PROFILES, 0, { profiles }));
 
-  it("refuses malformed options", () => {
+  it("refuses malformed profiles", () => {
     const bad: Partial<Record<keyof CuratorProfileInput, unknown>>[] = [
       { id: "Hermes" },
       { id: "a".repeat(41) },
@@ -279,7 +279,7 @@ describe("limits", () => {
     }
   });
 
-  it("holds at most 50 options, which fit in 64 KiB at every field's longest", () => {
+  it("holds at most 50 profiles, which fit in 64 KiB at every field's longest", () => {
     const longest = {
       ...hermes,
       harnessVersion: "v".repeat(64),
@@ -290,7 +290,7 @@ describe("limits", () => {
     const many = (count: number) =>
       Array.from({ length: count }, (_, index) => ({
         ...longest,
-        id: `option-${index}`.padEnd(40, "x"),
+        id: `profile-${index}`.padEnd(40, "x"),
       }));
     const full = replaceProfiles(EMPTY_CURATOR_PROFILES, 0, { profiles: many(50) });
     expect(refusal(full)).toBe("accepted");

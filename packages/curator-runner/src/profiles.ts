@@ -1,12 +1,12 @@
 /**
- * The Curator Profile catalog: reviewed options for Curator Runs, one of them active. Contract:
+ * The Curator Profile catalog: reviewed Curator Profiles for Curator Runs, one of them active. Contract:
  * specs/knowledge-loop/spec.md, "Curator Profile" and "Harness catalog". Pure and synchronous, so
  * a store can run each change inside one transaction.
  *
  * Two revisions. The catalog revision rises on every write: it is the ETag, the compare-and-swap
- * precondition and the `curator.profile_switched` Event Key. An option's revision is the catalog
+ * precondition and the `curator.profile_switched` Event Key. A profile's revision is the catalog
  * revision at which its qualifying fields last changed; `runCurator` and a Qualification cite it.
- * A per-option counter alone would repeat Event Keys when switching back and forth.
+ * A per-profile counter alone would repeat Event Keys when switching back and forth.
  */
 import { HARNESS_PROVIDERS, PROVIDERS, type CuratorProfile, type ProviderId } from "./index.js";
 
@@ -20,7 +20,7 @@ export interface CuratorSchedule {
   readonly timeZone: typeof CURATOR_TIME_ZONE;
 }
 
-/** The last passing dry run, for the option revision and harness version it ran. */
+/** The last passing dry run, for the profile revision and harness version it ran. */
 export interface CuratorQualification {
   readonly revision: number;
   readonly harnessVersion: string;
@@ -28,8 +28,8 @@ export interface CuratorQualification {
   readonly passedOn: string;
 }
 
-/** A `CuratorProfile`, so `runCurator` takes the active option unchanged. */
-export interface CuratorProfileOption extends CuratorProfile {
+/** A `CuratorProfile`, so `runCurator` takes the active profile unchanged. */
+export interface CuratorProfileEntry extends CuratorProfile {
   readonly id: string;
   readonly schedule: CuratorSchedule;
   readonly qualification?: CuratorQualification;
@@ -38,13 +38,13 @@ export interface CuratorProfileOption extends CuratorProfile {
 export interface CuratorProfileSnapshot {
   readonly version: 1;
   readonly revision: number;
-  /** The active option's id. Only a qualified option can be active. */
+  /** The active profile's id. Only a qualified profile can be active. */
   readonly active: string | null;
-  readonly profiles: readonly CuratorProfileOption[];
+  readonly profiles: readonly CuratorProfileEntry[];
 }
 
 /** What an operator submits. The module sets the revision and keeps or drops Qualification. */
-export type CuratorProfileInput = Omit<CuratorProfileOption, "revision" | "qualification">;
+export type CuratorProfileInput = Omit<CuratorProfileEntry, "revision" | "qualification">;
 
 export interface QualificationInput extends CuratorQualification {
   readonly profileId: string;
@@ -140,7 +140,7 @@ class Refused extends Error {
   }
 }
 
-function record(value: unknown): Record<string, unknown> | undefined {
+function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
@@ -167,12 +167,12 @@ function calendarDate(value: unknown): value is string {
 const isProviderId = (value: string): value is ProviderId => Object.hasOwn(PROVIDERS, value);
 
 /**
- * The shape every option has, stored or submitted: its types, the id pattern and the length caps.
+ * The shape every profile has, stored or submitted: its types, the id pattern and the length caps.
  * It never consults the harness catalog, so a harness retired later still reads back.
  */
 function parseShape(item: unknown, keys: readonly string[]) {
-  const value = record(item);
-  const schedule = record(value?.schedule);
+  const value = asRecord(item);
+  const schedule = asRecord(value?.schedule);
   if (
     !value ||
     !keysWithin(value, keys) ||
@@ -227,7 +227,7 @@ function parseInput(item: unknown): CuratorProfileInput {
 }
 
 function parseQualification(value: unknown): CuratorQualification {
-  const qualification = record(value);
+  const qualification = asRecord(value);
   if (
     !qualification ||
     !keysWithin(qualification, ["revision", "harnessVersion", "passedOn"]) ||
@@ -260,13 +260,13 @@ function sized(snapshot: CuratorProfileSnapshot): CuratorProfileSnapshot {
 
 /**
  * A stored snapshot, checked for its shape and invariants only: types, the id pattern, length
- * caps, revision bounds, each Qualification matching its option, a qualified active option, unique
+ * caps, revision bounds, each Qualification matching its profile, a qualified active profile, unique
  * ids and the size. The harness catalog and the value rules are not re-applied, so narrowing them
  * later never makes the history unreadable. `provider` and `permissionPolicy` must still hold
  * values their types allow.
  */
 export function parseCuratorProfileSnapshot(input: unknown): CuratorProfileSnapshot {
-  const value = record(input);
+  const value = asRecord(input);
   if (
     !value ||
     !keysWithin(value, ["version", "revision", "active", "profiles"]) ||
@@ -279,29 +279,29 @@ export function parseCuratorProfileSnapshot(input: unknown): CuratorProfileSnaps
     throw new Refused("invalid_profiles");
   }
   const revision = value.revision;
-  const profiles = (value.profiles as unknown[]).map((item): CuratorProfileOption => {
+  const profiles = (value.profiles as unknown[]).map((item): CuratorProfileEntry => {
     const fields = parseShape(item, STORED_KEYS);
-    const option = record(item);
+    const stored = asRecord(item);
     const provider = fields.provider;
     if (
-      !option ||
+      !stored ||
       !isProviderId(provider) ||
-      !revisionNumber(option.revision, 1) ||
-      option.revision > revision
+      !revisionNumber(stored.revision, 1) ||
+      stored.revision > revision
     ) {
       throw new Refused("invalid_profiles");
     }
-    if (option.qualification === undefined) {
-      return { ...fields, provider, revision: option.revision };
+    if (stored.qualification === undefined) {
+      return { ...fields, provider, revision: stored.revision };
     }
-    const qualification = parseQualification(option.qualification);
+    const qualification = parseQualification(stored.qualification);
     if (
-      qualification.revision !== option.revision ||
+      qualification.revision !== stored.revision ||
       qualification.harnessVersion !== fields.harnessVersion
     ) {
       throw new Refused("invalid_qualification");
     }
-    return { ...fields, provider, revision: option.revision, qualification };
+    return { ...fields, provider, revision: stored.revision, qualification };
   });
   uniqueIds(profiles);
   const active = profiles.find((profile) => profile.id === value.active);
@@ -330,9 +330,9 @@ const sameQualifyingFields = (a: CuratorProfileInput, b: CuratorProfileInput) =>
   QUALIFYING_FIELDS.every((field) => a[field] === b[field]);
 
 /**
- * Replaces every option, given as `{ "profiles": [...] }`. An option whose qualifying fields are
+ * Replaces every profile, given as `{ "profiles": [...] }`. A profile whose qualifying fields are
  * unchanged keeps its revision and Qualification; any other gets the new catalog revision and no
- * Qualification. The active option can be rescheduled but neither removed nor redefined.
+ * Qualification. The active profile can be rescheduled but neither removed nor redefined.
  */
 export function replaceProfiles(
   current: CuratorProfileSnapshot,
@@ -340,7 +340,7 @@ export function replaceProfiles(
   input: unknown,
 ): ProfileChange {
   return attempt(current, expectedRevision, () => {
-    const body = record(input);
+    const body = asRecord(input);
     if (!body || !keysWithin(body, ["profiles"]) || !Array.isArray(body.profiles)) {
       throw new Refused("invalid_profiles");
     }
@@ -348,7 +348,7 @@ export function replaceProfiles(
     const inputs = (body.profiles as unknown[]).map(parseInput);
     uniqueIds(inputs);
     const revision = current.revision + 1;
-    const profiles = inputs.map((next): CuratorProfileOption => {
+    const profiles = inputs.map((next): CuratorProfileEntry => {
       const previous = current.profiles.find((profile) => profile.id === next.id);
       if (previous === undefined || !sameQualifyingFields(previous, next)) {
         return { ...next, revision };
@@ -366,7 +366,7 @@ export function replaceProfiles(
   });
 }
 
-/** Makes a qualified option active. It takes effect at the next Curator Run. */
+/** Makes a qualified profile active. It takes effect at the next Curator Run. */
 export function switchActiveProfile(
   current: CuratorProfileSnapshot,
   expectedRevision: number,
@@ -382,8 +382,13 @@ export function switchActiveProfile(
 }
 
 /**
- * Records a passing dry run. Refused as stale unless the option's revision and harness version
+ * Records a passing dry run. Refused as stale unless the profile's revision and harness version
  * are still the ones the dry run tested.
+ *
+ * The dry run handles the two refusals differently. `revision_conflict` means another write moved
+ * the catalog on: re-read it and retry with the new catalog revision, since the profile itself may
+ * be unchanged. `stale_qualification` is final: the profile changed, so this result proves nothing
+ * about it and the dry run must run again.
  */
 export function recordQualification(
   current: CuratorProfileSnapshot,
@@ -391,7 +396,7 @@ export function recordQualification(
   input: unknown,
 ): ProfileChange {
   return attempt(current, expectedRevision, () => {
-    const value = record(input);
+    const value = asRecord(input);
     if (!value || !keysWithin(value, ["profileId", "revision", "harnessVersion", "passedOn"])) {
       throw new Refused("invalid_qualification");
     }

@@ -58,30 +58,38 @@ base URL can use it. The host keeps a Workers AI-only token as
 ## Curator Profiles
 
 `@zs-home/curator-runner/profiles` holds the pure rules for the Curator Profile
-catalog, which `homer-catalog` stores. Each option is a `CuratorProfile` with an
-`id`, a `schedule` and an optional `qualification`, so `runCurator` takes the
-active option unchanged.
+catalog, which `homer-catalog` stores. Each profile is a `CuratorProfileEntry`:
+a `CuratorProfile` with an `id`, a `schedule` and an optional `qualification`,
+so `runCurator` takes the active profile unchanged.
 
 | Function | Duty |
 | --- | --- |
-| `parseCuratorProfileSnapshot()` | Checks a stored snapshot in full; throws on anything invalid |
-| `replaceProfiles()` | Replaces every option; keeps or clears each Qualification |
-| `switchActiveProfile()` | Makes a qualified option active |
-| `recordQualification()` | Records a passing dry run for the option's current revision and harness version |
+| `parseCuratorProfileSnapshot()` | Checks a stored snapshot's shape and invariants; throws on anything invalid |
+| `replaceProfiles()` | Replaces every profile; keeps or clears each Qualification |
+| `switchActiveProfile()` | Makes a qualified profile active |
+| `recordQualification()` | Records a passing dry run for the profile's current revision and harness version |
 
 - Every change is compare-and-swap on the catalog revision, which rises by one
-  on every write and names the `curator.profile_switched` Event Key. An option's
+  on every write and names the `curator.profile_switched` Event Key. A profile's
   revision is the catalog revision at which its qualifying fields last changed.
 - A change to `harness`, `harnessVersion`, `provider`, `model`, `host` or
-  `permissionPolicy` gives the option a new revision and clears its
-  Qualification. A `schedule` change keeps both.
-- Only a qualified option can become active. The active option cannot be
+  `permissionPolicy` (`QUALIFYING_FIELDS`) gives the profile a new revision and
+  clears its Qualification. A `schedule` change keeps both.
+- Only a qualified profile can become active. The active profile cannot be
   removed or redefined, only rescheduled.
-- The harness must be in `HARNESS_PROVIDERS` and list the provider. There are
-  at most 50 options in 64 KiB; `id` is `^[a-z0-9][a-z0-9-]{0,39}$`, `host` has
-  the fleet's machine id shape, `permissionPolicy` is `curator-default`, and
-  `schedule` is five cron fields, checked for shape only, in
-  `America/Los_Angeles`.
+- There are at most 50 profiles in 64 KiB, and `id` is
+  `^[a-z0-9][a-z0-9-]{0,39}$`. These, the length caps and the Qualification
+  invariants are checked on every read.
+- When a profile is saved, its harness must be in `HARNESS_PROVIDERS` and list
+  the provider, `host` must have the fleet's machine id shape, `harnessVersion`
+  and `model` must use letters, digits and a few separators, `permissionPolicy`
+  must be `curator-default`, and `schedule` must be five cron fields in range, in
+  `America/Los_Angeles`. A stored profile is not re-judged against these rules,
+  so retiring a harness later never makes the history unreadable.
+- `recordQualification()` refused with `revision_conflict` means another write
+  moved the catalog on: the dry run re-reads it and retries. Refused with
+  `stale_qualification`, the profile changed since the dry run, so the result is
+  final and the dry run must run again.
 
 ## Rules the core enforces
 

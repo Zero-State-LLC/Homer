@@ -34,10 +34,14 @@ export const catalogRoutes: ReadonlyMap<string, CatalogRoute> = new Map<string, 
   ["/v1/admin/catalog/snapshot", admin],
   [BUZZ_CHANNELS_PATH, admin],
   [BUZZ_CHANNELS_VIEW_PATH, admin],
-  ...[...curatorProfilePaths].map((p): [string, CatalogRoute] => [p, admin]),
-  ...[...editorPaths, ...adminPaths, ...runnerPaths, ...enrollmentPaths, ...fleetPaths].map(
-    (p): [string, CatalogRoute] => [p, admin],
-  ),
+  ...[
+    ...editorPaths,
+    ...adminPaths,
+    ...runnerPaths,
+    ...enrollmentPaths,
+    ...fleetPaths,
+    ...curatorProfilePaths,
+  ].map((p): [string, CatalogRoute] => [p, admin]),
 ]);
 
 /** The route for a path, including one Credential's detail, `/v1/credentials/<id>`. */

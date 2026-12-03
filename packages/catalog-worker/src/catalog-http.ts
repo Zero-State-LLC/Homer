@@ -45,16 +45,18 @@ export function expectedRevision(request: Request): number | Response {
 }
 
 /** A JSON body of at most `limit` bytes, parsed but not yet checked. */
-export async function readJsonBody(request: Request, limit: number): Promise<unknown> {
+export async function readJsonBody(
+  request: Request,
+  limit: number,
+): Promise<{ body: unknown } | Response> {
   if (
     request.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() !== "application/json"
   ) {
     return json({ error: "unsupported_media_type" }, 415);
   }
   try {
-    return JSON.parse(
-      new TextDecoder("utf-8", { fatal: true }).decode(await readBytes(request, limit)),
-    ) as unknown;
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(await readBytes(request, limit));
+    return { body: JSON.parse(text) as unknown };
   } catch (error) {
     const tooLarge = error instanceof Error && error.message === "body_too_large";
     return json({ error: tooLarge ? "body_too_large" : "invalid_json" }, tooLarge ? 413 : 400);
