@@ -1,3 +1,4 @@
+import { isRecord } from "./json.js";
 import {
   MACHINE_NAME,
   fleetRuleName,
@@ -7,9 +8,6 @@ import {
   machineAlertObjectId,
 } from "./fleet.js";
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 /**
  * JSON Schema cannot tie the Event Key prefix to Provenance, or require
  * actorId whenever actorKind is set. Those rules live here.

@@ -1,4 +1,4 @@
-import { FLEET_RULE_ID } from "@zs-home/shared-contracts";
+import { FLEET_RULE_ID, isRecord } from "@zs-home/shared-contracts";
 
 /**
  * Parsers for the three sparkDash responses the Collector reads (fleet
@@ -58,10 +58,6 @@ const KINDS = new Set(["spark", "mac", "host"]);
 const SEVERITIES = new Set(["warning", "critical"]);
 /** sparkDash keeps the newest 200 transitions. */
 export const HISTORY_LIMIT = 200;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 
 function json(body: string): unknown {
   try {
