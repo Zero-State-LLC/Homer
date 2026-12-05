@@ -16,4 +16,17 @@ export default tseslint.config(
       },
     },
   },
+  {
+    files: ["**/*.ts"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: "ExpressionStatement > UnaryExpression[operator='void'] > Identifier",
+          message:
+            "`void name;` only silences no-unused-vars. Delete the unused binding instead, or prefix an unused parameter with an underscore.",
+        },
+      ],
+    },
+  },
 );
