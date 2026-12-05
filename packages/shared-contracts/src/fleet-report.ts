@@ -1,9 +1,6 @@
+import { isRecord } from "./json.js";
 import { activityEventSemanticErrors } from "./activity-semantics.js";
 import { MAX_FLEET_REPORT_BYTES, ipAddressIn } from "./fleet.js";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 
 /** While sparkDash cannot be read, or cannot be trusted, every sparkDash Machine is unknown. */
 const UNREAD_STATES = new Set(["unreachable", "metrics_off", "shape_changed"]);

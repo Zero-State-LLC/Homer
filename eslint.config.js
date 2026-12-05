@@ -16,4 +16,19 @@ export default tseslint.config(
       },
     },
   },
+  {
+    files: ["**/*.ts"],
+    ignores: ["packages/shared-contracts/src/json.ts"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector:
+            "FunctionDeclaration[id.name='isRecord'], VariableDeclarator[id.name='isRecord']",
+          message:
+            'Do not define isRecord again. Use `import { isRecord } from "@zs-home/shared-contracts"` (inside shared-contracts: `from "./json.js"`).',
+        },
+      ],
+    },
+  },
 );

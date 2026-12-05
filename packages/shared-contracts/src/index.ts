@@ -1,3 +1,5 @@
+export { isRecord } from "./json.js";
+
 export type {
   ActivityEvent,
   ActivityEventContract,

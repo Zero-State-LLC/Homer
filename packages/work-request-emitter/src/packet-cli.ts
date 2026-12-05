@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { isRecord } from "@zs-home/shared-contracts";
 import { asciiJson, judgePacket, PacketRefusedError, verdictComment } from "./packet.js";
 
 /**
@@ -31,10 +32,6 @@ const USAGE = [
 
 async function readJson(cwd: string, path: string): Promise<unknown> {
   return JSON.parse(await readFile(resolve(cwd, path), "utf8")) as unknown;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 export async function runPacketCli(

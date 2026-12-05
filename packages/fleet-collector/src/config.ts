@@ -1,4 +1,4 @@
-import { MACHINE_ID, MACHINE_NAME, hasIpAddress } from "@zs-home/shared-contracts";
+import { MACHINE_ID, MACHINE_NAME, hasIpAddress, isRecord } from "@zs-home/shared-contracts";
 
 /**
  * The Fleet Collector's configuration, `fleet-collector.json` on its host
@@ -37,10 +37,6 @@ const VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,39}$/;
 const HOST = /^[A-Za-z0-9.:[\]-]{1,253}$/;
 const LOOPBACK = new Set(["127.0.0.1", "[::1]"]);
 const MAX_MACHINES = 64;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 
 function url(value: unknown): URL | undefined {
   if (typeof value !== "string") return undefined;
