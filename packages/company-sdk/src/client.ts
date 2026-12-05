@@ -1,9 +1,5 @@
 import type { KnowledgeFlagQueueView } from "@zs-home/projections";
-import type {
-  ContextPinSnapshot,
-  IdentityResolution,
-  RoutingPolicy,
-} from "@zs-home/shared-contracts/workers";
+import type { ContextPinSnapshot, IdentityResolution } from "@zs-home/shared-contracts/workers";
 import { validateRoutingPolicy } from "@zs-home/shared-contracts/workers";
 import {
   CompanySdkError,
@@ -143,8 +139,6 @@ export function createCompanyClient(options: CompanyClientOptions): CompanyClien
     },
     async getRoutingPolicy() {
       const { status, value } = await read("/v1/routing-policy");
-      const policy: RoutingPolicy | null = null;
-      void policy;
       const validated = validateRoutingPolicy(value);
       if (!validated.ok) {
         throw new CompanySdkError(status, "invalid_response", "/v1/routing-policy");
