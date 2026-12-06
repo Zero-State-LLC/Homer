@@ -24,7 +24,14 @@ import { verifyAccessIdentity, validateAccessConfig, type AccessConfig } from ".
 import { MappingCatalogObject, MAX_CATALOG_BYTES } from "./store.js";
 import { BuzzChannelCatalogObject } from "./buzz-store.js";
 import { handleBuzzChannels, isBuzzChannelsPath } from "./buzz-channels.js";
-import { json, readBytes } from "./http.js";
+import {
+  isCrossOrigin,
+  json,
+  hasJsonContentType,
+  invalidBodyResponse,
+  readJsonBody,
+  expectedRevision,
+} from "./http.js";
 import { workerVersion } from "@zs-home/shared-contracts/workers";
 import { editorPaths, editorResponse } from "./editor.js";
 import { adminPaths, adminAsset, overviewResponse } from "./admin.js";
@@ -102,8 +109,8 @@ export async function handleRequest(
   } catch {
     return json({ error: "access_not_configured" }, 503);
   }
-  const origin = request.headers.get("Origin");
-  if (origin && origin !== url.origin) return json({ error: "cross_origin_denied" }, 403);
+  if (isCrossOrigin(request, url, "origin-only"))
+    return json({ error: "cross_origin_denied" }, 403);
   const token = request.headers.get("Cf-Access-Jwt-Assertion");
   if (!token || token.length > 16384) return json({ error: "unauthorized" }, 401);
   let principal: string;
@@ -149,35 +156,15 @@ export async function handleRequest(
       return json({ error: "catalog_unavailable" }, 503);
     }
   }
-  const match = request.headers.get("If-Match");
-  if (!match) return json({ error: "precondition_required" }, 428);
-  if (!/^"(0|[1-9][0-9]*)"$/.test(match)) return json({ error: "invalid_precondition" }, 400);
-  const expected = Number(match.slice(1, -1));
-  if (!Number.isSafeInteger(expected)) return json({ error: "invalid_precondition" }, 400);
-  if (
-    request.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() !== "application/json"
-  )
-    return json({ error: "unsupported_media_type" }, 415);
+  const expected = expectedRevision(request);
+  if (typeof expected !== "number") return expected;
+  if (!hasJsonContentType(request)) return json({ error: "unsupported_media_type" }, 415);
   let snapshot;
   try {
-    snapshot = parseMappingSnapshot(
-      JSON.parse(
-        new TextDecoder("utf-8", { fatal: true }).decode(
-          await readBytes(request, MAX_CATALOG_BYTES),
-        ),
-      ),
-    );
+    snapshot = parseMappingSnapshot(await readJsonBody(request, MAX_CATALOG_BYTES));
     if (snapshot.revision !== expected + 1) return json({ error: "invalid_next_revision" }, 400);
   } catch (error) {
-    return json(
-      {
-        error:
-          error instanceof Error && error.message === "body_too_large"
-            ? "body_too_large"
-            : "invalid_snapshot",
-      },
-      error instanceof Error && error.message === "body_too_large" ? 413 : 400,
-    );
+    return invalidBodyResponse(error, "invalid_snapshot");
   }
   try {
     if (!(await store.replace(expected, snapshot, principal)))

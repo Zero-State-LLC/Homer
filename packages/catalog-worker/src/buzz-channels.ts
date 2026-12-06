@@ -6,7 +6,14 @@ import type { JWTVerifyGetKey } from "jose";
 import { parseBuzzChannelSnapshot, type BuzzChannelSnapshot } from "@zs-home/buzz-collector";
 import { validateAccessConfig, verifyAccess, type AccessConfig } from "./access.js";
 import { MAX_BUZZ_CATALOG_BYTES, type BuzzChannelCatalogObject } from "./buzz-store.js";
-import { json, readBytes } from "./http.js";
+import {
+  isCrossOrigin,
+  json,
+  hasJsonContentType,
+  invalidBodyResponse,
+  readJsonBody,
+  expectedRevision,
+} from "./http.js";
 
 export const BUZZ_CHANNELS_PATH = "/v1/admin/buzz/channels";
 export const BUZZ_CHANNELS_VIEW_PATH = "/v1/admin/buzz/channels/view";
@@ -76,8 +83,8 @@ export async function handleBuzzChannels(
   } catch {
     return json({ error: "access_not_configured" }, 503);
   }
-  const origin = request.headers.get("Origin");
-  if (origin && origin !== url.origin) return json({ error: "cross_origin_denied" }, 403);
+  if (isCrossOrigin(request, url, "origin-only"))
+    return json({ error: "cross_origin_denied" }, 403);
   const token = request.headers.get("Cf-Access-Jwt-Assertion");
   if (!token || token.length > 16384) return json({ error: "unauthorized" }, 401);
   let principal: string;
@@ -98,27 +105,14 @@ export async function handleBuzzChannels(
     }
   }
 
-  const match = request.headers.get("If-Match");
-  if (!match) return json({ error: "precondition_required" }, 428);
-  if (!/^"(0|[1-9][0-9]*)"$/.test(match)) return json({ error: "invalid_precondition" }, 400);
-  const expected = Number(match.slice(1, -1));
-  if (!Number.isSafeInteger(expected)) return json({ error: "invalid_precondition" }, 400);
-  if (
-    request.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() !== "application/json"
-  )
-    return json({ error: "unsupported_media_type" }, 415);
+  const expected = expectedRevision(request);
+  if (typeof expected !== "number") return expected;
+  if (!hasJsonContentType(request)) return json({ error: "unsupported_media_type" }, 415);
   let snapshot: BuzzChannelSnapshot;
   try {
-    snapshot = parseBuzzChannelSnapshot(
-      JSON.parse(
-        new TextDecoder("utf-8", { fatal: true }).decode(
-          await readBytes(request, MAX_BUZZ_CATALOG_BYTES),
-        ),
-      ),
-    );
+    snapshot = parseBuzzChannelSnapshot(await readJsonBody(request, MAX_BUZZ_CATALOG_BYTES));
   } catch (error) {
-    const tooLarge = error instanceof Error && error.message === "body_too_large";
-    return json({ error: tooLarge ? "body_too_large" : "invalid_snapshot" }, tooLarge ? 413 : 400);
+    return invalidBodyResponse(error, "invalid_snapshot");
   }
   if (snapshot.revision !== expected + 1) return json({ error: "invalid_next_revision" }, 400);
   try {

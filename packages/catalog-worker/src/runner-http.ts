@@ -1,7 +1,15 @@
 import type { JWTVerifyGetKey } from "jose";
 import { verifyAccess, validateAccessConfig, type AccessConfig } from "./access.js";
-import { json, readBytes } from "./http.js";
-import { RunnerFleetObject, parseRunnerConfig, MAX_RUNNER_BYTES } from "./runner-store.js";
+import {
+  isCrossOrigin,
+  json,
+  hasJsonContentType,
+  invalidBodyResponse,
+  readJsonBody,
+  expectedRevision,
+} from "./http.js";
+import type { RunnerFleetObject } from "./runner-store.js";
+import { parseRunnerConfig, MAX_RUNNER_BYTES } from "./runner-protocol.js";
 import { runnerAsset } from "./runner-ui.js";
 import { machineAsset, machinePaths } from "./machine-ui.js";
 export interface RunnerBindings {
@@ -29,8 +37,7 @@ export async function handleRunnerRequest(
   } catch {
     return json({ error: "access_not_configured" }, 503);
   }
-  const origin = request.headers.get("Origin");
-  if ((origin && origin !== url.origin) || request.headers.get("Sec-Fetch-Site") === "cross-site")
+  if (isCrossOrigin(request, url, "origin-and-fetch-site"))
     return json({ error: "cross_origin_denied" }, 403);
   const token = request.headers.get("Cf-Access-Jwt-Assertion");
   if (!token || token.length > 16384) return json({ error: "unauthorized" }, 401);
@@ -52,28 +59,15 @@ export async function handleRunnerRequest(
       return json({ error: "runner_fleet_unavailable" }, 503);
     }
   }
-  const match = request.headers.get("If-Match");
-  if (!match) return json({ error: "precondition_required" }, 428);
-  if (!/^"(0|[1-9][0-9]*)"$/.test(match) || !Number.isSafeInteger(Number(match.slice(1, -1))))
-    return json({ error: "invalid_precondition" }, 400);
-  const expected = Number(match.slice(1, -1));
-  if (
-    request.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() !== "application/json"
-  )
-    return json({ error: "unsupported_media_type" }, 415);
+  const expected = expectedRevision(request);
+  if (typeof expected !== "number") return expected;
+  if (!hasJsonContentType(request)) return json({ error: "unsupported_media_type" }, 415);
   let config;
   try {
-    config = parseRunnerConfig(
-      JSON.parse(
-        new TextDecoder("utf-8", { fatal: true }).decode(
-          await readBytes(request, MAX_RUNNER_BYTES),
-        ),
-      ),
-    );
+    config = parseRunnerConfig(await readJsonBody(request, MAX_RUNNER_BYTES));
     if (config.revision !== expected + 1) return json({ error: "invalid_next_revision" }, 400);
   } catch (error) {
-    const large = error instanceof Error && error.message === "body_too_large";
-    return json({ error: large ? "body_too_large" : "invalid_config" }, large ? 413 : 400);
+    return invalidBodyResponse(error, "invalid_config");
   }
   try {
     const result = await store.replace(expected, config, principal);

@@ -99,6 +99,7 @@ writeFileSync(
   JSON.stringify({
     name: "homer-directory-fixture",
     main: "directory.ts",
+    dev: { ip: "127.0.0.1", port: 0, inspector_port: 0 },
     compatibility_date: "2026-11-18",
     workers_dev: false,
   }),

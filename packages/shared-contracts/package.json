@@ -14,6 +14,14 @@
     "./workers": {
       "types": "./dist/workers.d.ts",
       "default": "./dist/workers.js"
+    },
+    "./fleet": {
+      "types": "./dist/fleet.d.ts",
+      "default": "./dist/fleet.js"
+    },
+    "./runner-report": {
+      "types": "./dist/runner-report.d.ts",
+      "default": "./dist/runner-report.js"
     }
   },
   "types": "./dist/index.d.ts",

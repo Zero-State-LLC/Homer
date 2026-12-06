@@ -1,3 +1,4 @@
+import { MACHINE_NAME } from "@zs-home/shared-contracts/fleet";
 import {
   projectFleetStatus,
   type FleetStatusConfiguredMachine,
@@ -25,7 +26,6 @@ export const EVENTS_BACKLOG_ALERT_MS = 10 * 60_000;
  * freshness Alert Key, which the Collector refuses as a sparkDash rule id.
  */
 const NOT_SENT = new Set(["concurrency", "stale"]);
-const DISPLAY_NAME = /^[A-Za-z0-9 ._-]{1,40}$/;
 
 /** One Alert for the engine: a key, a template id and its parameters. */
 export interface FleetAlertRequest {
@@ -39,7 +39,7 @@ export interface FleetAlertRequest {
  * 40 characters. The Alert Key and the `machineId` parameter keep the whole id.
  */
 function displayName(name: string, machineId: string): string {
-  return DISPLAY_NAME.test(name) ? name : machineId.slice(0, 40);
+  return MACHINE_NAME.test(name) ? name : machineId.slice(0, 40);
 }
 
 /**

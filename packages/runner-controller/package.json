@@ -14,5 +14,8 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json"
+  },
+  "dependencies": {
+    "@zs-home/shared-contracts": "0.0.0"
   }
 }
