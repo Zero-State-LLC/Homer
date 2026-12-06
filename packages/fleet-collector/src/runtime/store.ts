@@ -1,6 +1,6 @@
 import { mkdir, open, readFile, rename } from "node:fs/promises";
 import { dirname } from "node:path";
-import type { ActivityEvent } from "@zs-home/shared-contracts";
+import { isRecord, type ActivityEvent } from "@zs-home/shared-contracts";
 import { initialState, type CollectorState } from "../poll.js";
 import type { ReachabilityState } from "./reachability.js";
 
@@ -44,10 +44,6 @@ export class StateUnreadable extends Error {
     super("the Collector's state file cannot be read; it was left as it is");
     this.name = "StateUnreadable";
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 function checked(value: unknown): StoredState {
