@@ -9,7 +9,8 @@ import { fileURLToPath } from "node:url";
 import { ESLint } from "eslint";
 
 export const repositoryRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
-const SOURCE = /\.(?:[cm]?[jt]s|tsx?)$/;
+// Only what eslint.config.js lints: TypeScript. The scripts themselves are plain .mjs.
+const SOURCE = /\.[cm]?tsx?$/;
 const FILE_WIDE = /\/\*\s*eslint-disable(?![-\w])/;
 
 /** The file-wide disables in `files`, minus files `isIgnored` says eslint never lints. */
