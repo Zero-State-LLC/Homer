@@ -1,5 +1,3 @@
-/* Test adapters intentionally implement async I/O contracts in memory. */
-/* eslint-disable @typescript-eslint/require-await */
 import { expect, test } from "vitest";
 import { createHash } from "node:crypto";
 import {
@@ -11,12 +9,19 @@ import {
   type ControllerOptions,
 } from "../src/index.js";
 
+/** A test double for an async contract, without `async`: the body runs now and a throw rejects. */
+function settled<T>(run: () => T): Promise<T> {
+  return new Promise((resolve) => {
+    resolve(run());
+  });
+}
+
 test("malformed commands cannot reach a local adapter", async () => {
   const controller = createController({
     machineId: "pc",
-    transport: { poll: async () => ({ machineId: "pc", shell: "secret" }) },
+    transport: { poll: () => settled(() => ({ machineId: "pc", shell: "secret" })) },
     adapter: {},
-    journal: { load: async () => ({ accepted: null, outbox: null }) },
+    journal: { load: () => settled(() => ({ accepted: null, outbox: null })) },
   } as never);
   expect(await controller.reconcile()).toEqual({ ok: false, code: "invalid_command" });
 });
@@ -51,46 +56,53 @@ function harness() {
   const options: ControllerOptions = {
     machineId: "pc",
     transport: {
-      poll: async () => structuredClone(next),
-      report: async (report) => {
-        reports.push(structuredClone(report));
-        return {
-          reportId: report.reportId,
-          operationId: report.operationId,
-          receivedAt: "2026-11-22T08:00:00.000Z",
-          digest: createHash("sha256").update(JSON.stringify(report)).digest("hex"),
-        };
-      },
+      poll: () => settled(() => structuredClone(next)),
+      report: (report) =>
+        settled(() => {
+          reports.push(structuredClone(report));
+          return {
+            reportId: report.reportId,
+            operationId: report.operationId,
+            receivedAt: "2026-11-22T08:00:00.000Z",
+            digest: createHash("sha256").update(JSON.stringify(report)).digest("hex"),
+          };
+        }),
     },
     adapter: {
-      observe: async () => {
-        events.push("observe");
-        return { ...observation };
-      },
-      closeAdmission: async () => {
-        events.push("closeAdmission");
-        observation.acceptingJobs = false;
-      },
-      stop: async () => {
-        events.push("stop");
-        if (observation.job !== "idle" || observation.acceptingJobs !== false)
-          throw Error("unsafe stop");
-        observation.listener = "stopped";
-      },
-      start: async () => {
-        events.push("start");
-        observation.listener = "running";
-      },
-      openAdmission: async () => {
-        events.push("openAdmission");
-        observation.acceptingJobs = true;
-      },
+      observe: () =>
+        settled(() => {
+          events.push("observe");
+          return { ...observation };
+        }),
+      closeAdmission: () =>
+        settled(() => {
+          events.push("closeAdmission");
+          observation.acceptingJobs = false;
+        }),
+      stop: () =>
+        settled(() => {
+          events.push("stop");
+          if (observation.job !== "idle" || observation.acceptingJobs !== false)
+            throw Error("unsafe stop");
+          observation.listener = "stopped";
+        }),
+      start: () =>
+        settled(() => {
+          events.push("start");
+          observation.listener = "running";
+        }),
+      openAdmission: () =>
+        settled(() => {
+          events.push("openAdmission");
+          observation.acceptingJobs = true;
+        }),
     },
     journal: {
-      load: async () => structuredClone(state),
-      save: async (next) => {
-        state = structuredClone(next);
-      },
+      load: () => settled(() => structuredClone(state)),
+      save: (next) =>
+        settled(() => {
+          state = structuredClone(next);
+        }),
     },
   };
   return { events, reports, observation, next, options, controller: createController(options) };
@@ -170,18 +182,27 @@ test("concurrent cycles serialize transport and host effects", async () => {
 
 test("corrupt restored journal refuses all host effects", async () => {
   const h = harness();
-  h.options.journal.load = async () => ({
-    accepted: { ...h.next, machineId: "other" },
-    outbox: null,
-  });
+  h.options.journal.load = () =>
+    settled(() => ({
+      accepted: { ...h.next, machineId: "other" },
+      outbox: null,
+    }));
   expect(await h.controller.reconcile()).toEqual({ ok: false, code: "journal_failed" });
   expect(h.events).toEqual([]);
 });
 
 test("malformed adapter observations refuse mutations and free-form host data", async () => {
   const h = harness();
-  h.options.adapter.observe = async () =>
-    ({ listener: "running", job: "idle", acceptingJobs: false, token: "secret" }) as Observation;
+  h.options.adapter.observe = () =>
+    settled(
+      () =>
+        ({
+          listener: "running",
+          job: "idle",
+          acceptingJobs: false,
+          token: "secret",
+        }) as Observation,
+    );
   expect(await h.controller.reconcile()).toEqual({ ok: false, code: "adapter_failed" });
   expect(h.events).toEqual([]);
   expect(h.reports).toEqual([]);
@@ -196,9 +217,10 @@ test.each(["unknown", "busy"] as const)("%s job never stops", async (job) => {
 test("failed closure refuses stop and sanitizes exceptions", async () => {
   const h = harness();
   h.observation.job = "idle";
-  h.options.adapter.closeAdmission = async () => {
-    throw Error("token=my-secret path=/home/private");
-  };
+  h.options.adapter.closeAdmission = () =>
+    settled(() => {
+      throw Error("token=my-secret path=/home/private");
+    });
   expect(await h.controller.reconcile()).toEqual({ ok: false, code: "adapter_failed" });
   expect(h.events).toEqual(["observe"]);
   expect(h.reports).toEqual([]);
@@ -213,11 +235,12 @@ test("unsuccessful closure observation refuses stop", async () => {
 test("interrupted mutation observes before retry across restart", async () => {
   const h = harness();
   h.observation.job = "idle";
-  h.options.adapter.stop = async () => {
-    h.events.push("stop");
-    h.observation.listener = "stopped";
-    throw Error("secret");
-  };
+  h.options.adapter.stop = () =>
+    settled(() => {
+      h.events.push("stop");
+      h.observation.listener = "stopped";
+      throw Error("secret");
+    });
   expect(await h.controller.reconcile()).toEqual({ ok: false, code: "adapter_failed" });
   h.events.length = 0;
   expect((await createController(h.options).reconcile()).ok).toBe(true);
@@ -242,7 +265,7 @@ test("failed start observation never opens admission", async () => {
 });
 test("receipt mismatch preserves durable outbox and blocks new work", async () => {
   const h = harness();
-  h.options.transport.report = async () => ({ reportId: "wrong" });
+  h.options.transport.report = () => settled(() => ({ reportId: "wrong" }));
   expect(await h.controller.reconcile()).toEqual({ ok: false, code: "receipt_mismatch" });
   expect((await h.options.journal.load()).outbox).not.toBeNull();
   h.events.length = 0;
@@ -253,9 +276,10 @@ test("receipt mismatch preserves durable outbox and blocks new work", async () =
 test("rejected outbox explicitly blocks further work until operator reconciliation", async () => {
   const h = harness();
   const { ReportRejected } = await import("../src/index.js");
-  h.options.transport.report = async () => {
-    throw new ReportRejected();
-  };
+  h.options.transport.report = () =>
+    settled(() => {
+      throw new ReportRejected();
+    });
   expect(await h.controller.reconcile()).toEqual({ ok: false, code: "report_rejected" });
   const pending = (await h.options.journal.load()).outbox;
   h.next.revision = 2;
@@ -276,7 +300,7 @@ test.each([
   { machineId: "a".repeat(81) },
 ])("invalid bounded command %j cannot reach local effects", async (changes) => {
   const h = harness();
-  h.options.transport.poll = async () => ({ ...h.next, ...changes });
+  h.options.transport.poll = () => settled(() => ({ ...h.next, ...changes }));
   expect(await h.controller.reconcile()).toEqual({ ok: false, code: "invalid_command" });
   expect(h.events).toEqual([]);
 });
@@ -290,9 +314,10 @@ test("same revision cannot change intent", async () => {
 });
 test("durability failure before accepted intent prevents host mutations", async () => {
   const h = harness();
-  h.options.journal.save = async () => {
-    throw Error("private journal path");
-  };
+  h.options.journal.save = () =>
+    settled(() => {
+      throw Error("private journal path");
+    });
   expect(await h.controller.reconcile()).toEqual({ ok: false, code: "journal_failed" });
   expect(h.events).toEqual([]);
 });
@@ -311,10 +336,11 @@ test.each(["reportId", "operationId", "digest", "receivedAt"])(
 );
 test("corrupt outbox refuses retransmission and effects", async () => {
   const h = harness();
-  h.options.journal.load = async () => ({
-    accepted: h.next,
-    outbox: { reportId: "secret" } as Report,
-  });
+  h.options.journal.load = () =>
+    settled(() => ({
+      accepted: h.next,
+      outbox: { reportId: "secret" } as Report,
+    }));
   expect(await h.controller.reconcile()).toEqual({ ok: false, code: "journal_failed" });
   expect(h.reports).toEqual([]);
   expect(h.events).toEqual([]);
@@ -325,11 +351,12 @@ test.each(["a".repeat(65), "PC", "pc_name", "-pc"])(
   async (machineId) => {
     const h = harness();
     h.options.machineId = machineId;
-    h.options.transport.poll = async () => ({
-      ...h.next,
-      machineId,
-      operationId: `${machineId}:1`,
-    });
+    h.options.transport.poll = () =>
+      settled(() => ({
+        ...h.next,
+        machineId,
+        operationId: `${machineId}:1`,
+      }));
     expect(await createController(h.options).reconcile()).toEqual({
       ok: false,
       code: "invalid_command",
