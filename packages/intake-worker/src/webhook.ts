@@ -8,6 +8,7 @@ import {
 import { openEventLedger } from "@zs-home/event-ledger";
 import type { EventLedgerObject } from "@zs-home/event-ledger/worker";
 import { WorkflowJobEvidenceObject } from "./job-evidence-store.js";
+import { isRecord } from "@zs-home/shared-contracts/workers";
 
 export interface WebhookEnv {
   /** The catalog's namespace, bound by `script_name` (ADR 013): it admits repositories. */
@@ -39,9 +40,7 @@ export async function verifyGitHubSignature(
   return crypto.subtle.verify("HMAC", key, digest, bytes);
 }
 function record(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
+  return isRecord(value) ? value : undefined;
 }
 
 /**

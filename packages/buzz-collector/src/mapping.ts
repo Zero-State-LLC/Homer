@@ -8,6 +8,7 @@ import {
   BUILD_VERSION,
   validateActivityEvent,
   type ActivityEvent,
+  isRecord,
 } from "@zs-home/shared-contracts/workers";
 import { createHash } from "node:crypto";
 
@@ -69,9 +70,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/;
 
 function record(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
+  return isRecord(value) ? value : undefined;
 }
 
 function hexBytes(hex: string): Uint8Array {

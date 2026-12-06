@@ -18,10 +18,16 @@ export default tseslint.config(
   },
   {
     files: ["**/*.ts"],
-    ignores: ["packages/shared-contracts/src/json.ts"],
+    ignores: ["packages/shared-contracts/src/is-record.ts"],
     rules: {
       "no-restricted-syntax": [
         "error",
+        {
+          selector:
+            ":matches(FunctionDeclaration[body.body.length=1], ArrowFunctionExpression[body.type!='BlockStatement']):has(BinaryExpression[operator=/^[!=]==$/][right.value='object'] > UnaryExpression[operator='typeof']):has(UnaryExpression[operator='!'] > CallExpression[callee.object.name='Array'][callee.property.name='isArray'])",
+          message:
+            'This function is isRecord under another name (typeof x === "object", not null, not an array). Import it: `import { isRecord } from "@zs-home/shared-contracts"` (from "@zs-home/shared-contracts/workers" in a Worker package). If you need `Record | undefined`, write `isRecord(value) ? value : undefined`.',
+        },
         {
           selector:
             "FunctionDeclaration[id.name='isRecord'], VariableDeclarator[id.name='isRecord']",

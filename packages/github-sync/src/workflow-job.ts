@@ -3,7 +3,7 @@
  * The caller MUST authenticate the original webhook bytes before calling this.
  * No effects, API calls, Actor Identity Bindings, or runner assignments occur here.
  */
-import { BUILD_VERSION } from "@zs-home/shared-contracts/workers";
+import { BUILD_VERSION, isRecord } from "@zs-home/shared-contracts/workers";
 
 export interface GitHubJobContext {
   repositoryId: number;
@@ -59,9 +59,7 @@ export type GitHubJobEnrichmentResult =
   | { outcome: "refused"; reason: string };
 
 function object(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
+  return isRecord(value) ? value : null;
 }
 function id(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;

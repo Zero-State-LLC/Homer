@@ -1,3 +1,4 @@
+import { isRecord } from "@zs-home/shared-contracts/workers";
 /**
  * The Buzz channel allowlist. Contract: specs/buzz/spec.md, "Channel allowlist". Reviewed
  * configuration with a monotonic revision, replaced only by compare-and-swap. An empty catalog
@@ -44,9 +45,7 @@ function hasControl(text: string): boolean {
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
+  return isRecord(value) ? value : undefined;
 }
 
 export function parseBuzzChannelSnapshot(input: unknown): BuzzChannelSnapshot {

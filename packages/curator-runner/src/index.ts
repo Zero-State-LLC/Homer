@@ -6,6 +6,7 @@
  * The core decides compatibility, permissions, which changes are accepted, and the receipt.
  */
 import { posix } from "node:path";
+import { isRecord } from "@zs-home/shared-contracts";
 
 export type ProviderId = "anthropic" | "openai" | "local" | "cloudflare" | "xai";
 
@@ -184,10 +185,6 @@ export interface PolicyRoots {
   readonly inputs: string;
 }
 
-function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function within(path: string, root: string): boolean {
   if (!path.startsWith("/") || path.includes("\0")) return false;
   const normalized = posix.normalize(path);
@@ -199,7 +196,7 @@ function locationPaths(toolCall: Record<string, unknown>): string[] | null {
   if (!Array.isArray(locations) || locations.length === 0) return null;
   const paths: string[] = [];
   for (const location of locations as unknown[]) {
-    if (!record(location) || typeof location.path !== "string") return null;
+    if (!isRecord(location) || typeof location.path !== "string") return null;
     paths.push(location.path);
   }
   return paths;
@@ -209,7 +206,7 @@ function options(request: Record<string, unknown>): PermissionOption[] {
   if (!Array.isArray(request.options)) return [];
   return (request.options as unknown[]).filter(
     (option): option is PermissionOption =>
-      record(option) &&
+      isRecord(option) &&
       typeof option.optionId === "string" &&
       typeof option.name === "string" &&
       (option.kind === "allow_once" ||
@@ -227,7 +224,7 @@ function options(request: Record<string, unknown>): PermissionOption[] {
  */
 export function decidePermission(request: unknown, roots: PolicyRoots): PermissionResponse {
   let allow = false;
-  if (record(request) && record(request.toolCall)) {
+  if (isRecord(request) && isRecord(request.toolCall)) {
     const kind = request.toolCall.kind;
     const paths = locationPaths(request.toolCall);
     if (kind === "think") {
@@ -238,7 +235,7 @@ export function decidePermission(request: unknown, roots: PolicyRoots): Permissi
       allow = paths.every((p) => within(p, roots.workspace) && !within(p, roots.inputs));
     }
   }
-  const available = record(request) ? options(request) : [];
+  const available = isRecord(request) ? options(request) : [];
   const wanted = allow ? ["allow_once"] : ["reject_once", "reject_always"];
   for (const kind of wanted) {
     const option = available.find((candidate) => candidate.kind === kind);
@@ -439,9 +436,10 @@ export function readFlagReport(
 ): FlagReport[] {
   const claimed = new Map<string, string | null>();
   const parsed = report !== null && report.length <= MAX_REPORT_CHARS ? reportJson(report) : null;
-  const entries = record(parsed) && Array.isArray(parsed.flags) ? (parsed.flags as unknown[]) : [];
+  const entries =
+    isRecord(parsed) && Array.isArray(parsed.flags) ? (parsed.flags as unknown[]) : [];
   for (const entry of entries) {
-    if (!record(entry) || typeof entry.flag !== "string") continue;
+    if (!isRecord(entry) || typeof entry.flag !== "string") continue;
     const result = typeof entry.result === "string" ? entry.result : "";
     // A second entry for the same flag makes both untrustworthy.
     claimed.set(entry.flag, claimed.has(entry.flag) ? null : result);
