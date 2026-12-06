@@ -1,3 +1,4 @@
+import { isRecord } from "@zs-home/shared-contracts";
 export interface Command {
   machineId: string;
   revision: number;
@@ -68,12 +69,9 @@ export interface ControllerOptions {
   adapter: LocalAdapter;
   journal: DurableJournal;
 }
-function object(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 function command(value: unknown): value is Command {
   return (
-    object(value) &&
+    isRecord(value) &&
     Object.keys(value).sort().join() === "desiredState,machineId,operationId,revision" &&
     typeof value.machineId === "string" &&
     /^[a-z0-9][a-z0-9-]{0,63}$/.test(value.machineId) &&
@@ -93,21 +91,21 @@ function utc(value: unknown): value is string {
 }
 function observation(value: unknown): value is Observation {
   return (
-    object(value) &&
+    isRecord(value) &&
     ["running", "stopped", "unknown"].includes(value.listener as string) &&
     ["busy", "idle", "unknown"].includes(value.job as string) &&
     (typeof value.acceptingJobs === "boolean" || value.acceptingJobs === null)
   );
 }
 function journalState(value: unknown, machineId: string): value is JournalState {
-  if (!object(value) || Object.keys(value).sort().join() !== "accepted,outbox") return false;
+  if (!isRecord(value) || Object.keys(value).sort().join() !== "accepted,outbox") return false;
   const accepted = value.accepted;
   if (accepted !== null && (!command(accepted) || accepted.machineId !== machineId)) return false;
   const report = value.outbox;
   if (report === null) return true;
   return (
     accepted !== null &&
-    object(report) &&
+    isRecord(report) &&
     observation(report) &&
     Object.keys(report).sort().join() ===
       "acceptingJobs,job,listener,observedAt,operationId,reportId,revision" &&
@@ -158,7 +156,7 @@ export function createController(options: ControllerOptions) {
       byte.toString(16).padStart(2, "0"),
     ).join("");
     if (
-      !object(receipt) ||
+      !isRecord(receipt) ||
       Object.keys(receipt).sort().join() !== "digest,operationId,receivedAt,reportId" ||
       receipt.reportId !== report.reportId ||
       receipt.operationId !== report.operationId ||

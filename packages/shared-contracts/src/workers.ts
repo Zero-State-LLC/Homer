@@ -13,6 +13,7 @@ export type {
   Result,
   SourceSystem,
 } from "./types.js";
+export { isRecord } from "./is-record.js";
 export {
   FLEET_RULE_NAMES,
   MACHINE_ID,

@@ -1,4 +1,4 @@
-export { isRecord } from "./json.js";
+export { isRecord } from "./is-record.js";
 
 export type {
   ActivityEvent,

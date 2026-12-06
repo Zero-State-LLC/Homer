@@ -8,6 +8,7 @@ import {
   type PermissionResponse,
   type SessionOutcome,
 } from "@zs-home/curator-runner";
+import { isRecord } from "@zs-home/shared-contracts";
 
 export const ACP_PROTOCOL_VERSION = 1;
 /** Longest single message the client accepts before treating the stream as broken. */
@@ -51,10 +52,6 @@ export interface TurnResult {
   readonly report: string | null;
 }
 
-function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 class ProtocolError extends Error {}
 
 /** Splits a stream of chunks into lines, refusing any line past the limit. */
@@ -96,7 +93,7 @@ class MessageTracker {
       this.ended = false;
     }
     const content = update.content;
-    if (!record(content) || content.type !== "text" || typeof content.text !== "string") return;
+    if (!isRecord(content) || content.type !== "text" || typeof content.text !== "string") return;
     if (this.overflow) return;
     if (this.current.length + content.text.length > MAX_REPORT_CHARS) {
       this.overflow = true;
@@ -166,7 +163,7 @@ class AcpConnection {
       this.fail(new ProtocolError("invalid message"));
       return;
     }
-    if (!record(message) || message.jsonrpc !== "2.0") {
+    if (!isRecord(message) || message.jsonrpc !== "2.0") {
       this.fail(new ProtocolError("invalid message"));
       return;
     }
@@ -190,7 +187,7 @@ class AcpConnection {
   }
 
   private notification(method: string, params: unknown): void {
-    if (method !== "session/update" || !record(params) || !record(params.update)) return;
+    if (method !== "session/update" || !isRecord(params) || !isRecord(params.update)) return;
     if (this.sessionId !== null && params.sessionId !== this.sessionId) return;
     this.messages.update(params.update);
   }
@@ -234,9 +231,9 @@ export async function runAcpTurn(
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
       clientInfo: { name: "homer-curator", version: options.clientVersion },
     });
-    if (!record(init) || init.protocolVersion !== ACP_PROTOCOL_VERSION) return "failed";
+    if (!isRecord(init) || init.protocolVersion !== ACP_PROTOCOL_VERSION) return "failed";
     const session = await connection.request("session/new", { cwd: options.cwd, mcpServers: [] });
-    if (!record(session) || typeof session.sessionId !== "string") return "failed";
+    if (!isRecord(session) || typeof session.sessionId !== "string") return "failed";
     connection.setSession(session.sessionId);
     prompting = true;
     const prompt = connection.request("session/prompt", {
@@ -256,7 +253,7 @@ export async function runAcpTurn(
       timers.clearTimeout(grace);
       return "timed_out";
     }
-    if (!record(first)) return "failed";
+    if (!isRecord(first)) return "failed";
     switch (first.stopReason) {
       case "end_turn":
       case "max_tokens":
