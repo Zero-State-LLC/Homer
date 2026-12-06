@@ -1,0 +1,67 @@
+// Fails when a tracked source file turns eslint off for the whole file with
+// `/* eslint-disable */`. Generated files that eslint.config.js ignores may keep
+// the header their generator writes. Everything else uses a line-level
+// `// eslint-disable-next-line <rule> -- <reason>` or fixes the code.
+import { execFileSync } from "node:child_process";
+import { readFileSync, realpathSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { ESLint } from "eslint";
+
+export const repositoryRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
+const SOURCE = /\.(?:[cm]?[jt]s|tsx?)$/;
+const FILE_WIDE = /\/\*\s*eslint-disable(?![-\w])/;
+
+/** The file-wide disables in `files`, minus files `isIgnored` says eslint never lints. */
+export function findFileWideDisables(files, read, isIgnored) {
+  const found = [];
+  for (const file of files) {
+    if (!SOURCE.test(file) || isIgnored(file)) continue;
+    const lines = read(file).split("\n");
+    lines.forEach((text, index) => {
+      if (FILE_WIDE.test(text)) found.push({ file, line: index + 1, text: text.trim() });
+    });
+  }
+  return found;
+}
+
+export function describeFinding({ file, line, text }) {
+  return (
+    `${file}:${line}: ${text}\n` +
+    "  A file-wide eslint-disable hides every later mistake in the file. Fix the code, or use\n" +
+    "  `// eslint-disable-next-line <rule> -- <reason>` on the one line. A generated file goes in the\n" +
+    "  `ignores` list of eslint.config.js instead."
+  );
+}
+
+async function main() {
+  const files = execFileSync("git", ["ls-files", "-z"], { cwd: repositoryRoot, encoding: "utf8" })
+    .split("\0")
+    .filter(Boolean);
+  const eslint = new ESLint({ cwd: repositoryRoot });
+  const ignored = new Set();
+  for (const file of files) {
+    if (SOURCE.test(file) && (await eslint.isPathIgnored(join(repositoryRoot, file))))
+      ignored.add(file);
+  }
+  const found = findFileWideDisables(
+    files,
+    (file) => readFileSync(join(repositoryRoot, file), "utf8"),
+    (file) => ignored.has(file),
+  );
+  if (found.length > 0) {
+    console.error(found.map(describeFinding).join("\n"));
+    process.exitCode = 1;
+  }
+}
+
+function isMain() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isMain()) await main();

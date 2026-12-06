@@ -1,5 +1,3 @@
-/* Test adapters intentionally implement async I/O contracts in memory. */
-/* eslint-disable @typescript-eslint/require-await */
 import { validateActivityEvent } from "@zs-home/shared-contracts";
 import { describe, expect, test } from "vitest";
 import {
@@ -21,6 +19,13 @@ import {
   type PullRequest,
   type SessionSpec,
 } from "../src/index.js";
+
+/** A test double for an async contract, without `async`: the body runs now and a throw rejects. */
+function settled<T>(run: () => T): Promise<T> {
+  return new Promise((resolve) => {
+    resolve(run());
+  });
+}
 
 const profile: CuratorProfile = {
   revision: 7,
@@ -376,66 +381,76 @@ function harness(options: {
       ? fenced({ flags: flags.map((f) => ({ flag: f.link, result: "addressed" })) })
       : options.report;
   const adapter: HostAdapter = {
-    describe: async () => {
-      calls.push("describe");
-      return options.description ?? host;
-    },
-    exportTree: async () => {
-      calls.push("exportTree");
-      return workspace;
-    },
-    runSession: async (spec) => {
-      calls.push("runSession");
-      sessions.push(spec);
-      if (options.session === "throw") throw new Error("secret detail");
-      return { outcome: options.session ?? "completed", report };
-    },
-    listChanges: async () => {
-      calls.push("listChanges");
-      return options.changes ?? [];
-    },
-    readFile: async (_workspace, path) => {
-      calls.push(`readFile:${path}`);
-      const contents = options.files?.[path];
-      if (contents === undefined) throw new Error("missing");
-      return contents;
-    },
-    cleanup: async () => {
-      calls.push("cleanup");
-      if (options.cleanup === "throw") throw new Error("busy");
-    },
+    describe: () =>
+      settled(() => {
+        calls.push("describe");
+        return options.description ?? host;
+      }),
+    exportTree: () =>
+      settled(() => {
+        calls.push("exportTree");
+        return workspace;
+      }),
+    runSession: (spec) =>
+      settled(() => {
+        calls.push("runSession");
+        sessions.push(spec);
+        if (options.session === "throw") throw new Error("secret detail");
+        return { outcome: options.session ?? "completed", report };
+      }),
+    listChanges: () =>
+      settled(() => {
+        calls.push("listChanges");
+        return options.changes ?? [];
+      }),
+    readFile: (_workspace, path) =>
+      settled(() => {
+        calls.push(`readFile:${path}`);
+        const contents = options.files?.[path];
+        if (contents === undefined) throw new Error("missing");
+        return contents;
+      }),
+    cleanup: () =>
+      settled(() => {
+        calls.push("cleanup");
+        if (options.cleanup === "throw") throw new Error("busy");
+      }),
   };
   const deps = {
     host: adapter,
     inputs: {
-      gather: async () => {
-        calls.push("gather");
-        return { hostPath: "/srv/curator/inputs", flags };
-      },
+      gather: () =>
+        settled(() => {
+          calls.push("gather");
+          return { hostPath: "/srv/curator/inputs", flags };
+        }),
     },
     validator: {
-      validate: async (files: readonly { path: string; contents: string }[]) => {
-        calls.push("validate");
-        validated.push(files.map((f) => f.path));
-        if (options.validation === "throw") throw new Error("lint detail");
-        return options.validation ?? [];
-      },
+      validate: (files: readonly { path: string; contents: string }[]) =>
+        settled(() => {
+          calls.push("validate");
+          validated.push(files.map((f) => f.path));
+          if (options.validation === "throw") throw new Error("lint detail");
+          return options.validation ?? [];
+        }),
     },
     publisher: {
-      findByBranch: async (branch: string) => {
-        calls.push("findByBranch");
-        return options.findByBranch?.(branch) ?? null;
-      },
-      publish: async (request: PublishRequest): Promise<PullRequest> => {
-        calls.push("publish");
-        published.push(request);
-        if (options.publish === "throw") throw new Error("token detail");
-        return {
-          number: 51,
-          url: "https://github.com/Zero-State-LLC/Homer/pull/51",
-          state: "open",
-        };
-      },
+      findByBranch: (branch: string) =>
+        settled(() => {
+          calls.push("findByBranch");
+          return options.findByBranch?.(branch) ?? null;
+        }),
+      publish: (request: PublishRequest): Promise<PullRequest> =>
+        settled(() => {
+          calls.push("publish");
+          published.push(request);
+          if (options.publish === "throw") throw new Error("token detail");
+          return {
+            number: 51,
+            url: "https://github.com/Zero-State-LLC/Homer/pull/51",
+            state: "open",
+          };
+        }),
     },
   };
   return { calls, published, sessions, validated, deps };
@@ -576,11 +591,12 @@ describe("a curator run", () => {
       return opened;
     };
     const h = harness({ ...oneFile, findByBranch });
-    h.deps.publisher.publish = async (publication) => {
-      h.published.push(publication);
-      opened = existingRun;
-      throw new Error("acknowledgement lost");
-    };
+    h.deps.publisher.publish = (publication) =>
+      settled(() => {
+        h.published.push(publication);
+        opened = existingRun;
+        throw new Error("acknowledgement lost");
+      });
     for (let attempt = 0; attempt < 2; attempt++) {
       expect(await runCurator(h.deps, request)).toMatchObject({
         outcome: "opened_pull_request",
