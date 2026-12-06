@@ -34,6 +34,11 @@ export default tseslint.config(
           message:
             'Do not define isRecord again. Use `import { isRecord } from "@zs-home/shared-contracts"` (inside shared-contracts: `from "./json.js"`).',
         },
+        {
+          selector: "ExpressionStatement > UnaryExpression[operator='void'] > Identifier",
+          message:
+            "`void name;` only silences no-unused-vars. Delete the unused binding instead, or prefix an unused parameter with an underscore.",
+        },
       ],
     },
   },
