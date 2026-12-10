@@ -1,6 +1,6 @@
 // Linux + Docker. Only synthetic data enters this disposable upstream relay.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { request } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
@@ -89,7 +89,7 @@ function seed() {
     sql.join("\n"),
   );
 }
-let port;
+let address;
 let pages = 0;
 async function send(req) {
   const url = new URL(req.url);
@@ -101,8 +101,8 @@ async function send(req) {
   return new Promise((resolve, reject) => {
     const local = request(
       {
-        hostname: "127.0.0.1",
-        port,
+        hostname: address,
+        port: 3000,
         path: url.pathname,
         method: req.method,
         headers: { ...Object.fromEntries(req.headers), host },
@@ -181,8 +181,6 @@ try {
   seed();
   start(
     "relay",
-    "-p",
-    "127.0.0.1::3000",
     "-e",
     "DATABASE_URL",
     "-e",
@@ -201,13 +199,26 @@ try {
     "/usr/local/bin/buzz-relay",
     image,
   );
-  port = Number(
-    docker(["port", network + "-relay", "3000/tcp"])
-      .split(":")
-      .at(-1),
-  );
-  assert.ok(port > 0);
+  // Linux can reach the internal bridge directly. No host ports are published.
+  address = docker([
+    "inspect",
+    "--format",
+    "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+    network + "-relay",
+  ]);
+  assert.match(address, /^\d+\.\d+\.\d+\.\d+$/);
   await qualify();
+} catch (error) {
+  const { stdout, stderr } = spawnSync("docker", ["logs", "--tail", "20", network + "-relay"], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  console.error(
+    (stdout + stderr)
+      .replaceAll(env.POSTGRES_PASSWORD, "[redacted]")
+      .replace(/[0-9a-f]{64,}/gi, "[redacted]"),
+  );
+  throw error;
 } finally {
   for (const name of ["relay", "cache", "db"]) {
     try {
