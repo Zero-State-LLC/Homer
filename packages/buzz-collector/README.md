@@ -4,9 +4,8 @@ Maps signed Buzz channel messages to Activity Events (contract version 2). Contr
 the [Buzz spec](../../specs/buzz/spec.md), "Mapping a Buzz event".
 
 ```ts
-import { createBuzzMapper } from "@zs-home/buzz-collector";
+import { mapBuzzEvent } from "@zs-home/buzz-collector";
 
-const mapBuzzEvent = createBuzzMapper(verifySchnorr);
 const result = mapBuzzEvent(relayEvent, {
   relayOrigin: "https://relay.example.test",
   channel: "<channel uuid>",
@@ -44,7 +43,47 @@ catalog Worker stores it and serves the admin API and a read-only listing.
 
 ## Signatures
 
-`createBuzzMapper` takes the BIP-340 Schnorr verifier as an argument, so the mapper
-stays pure and the verifier stays an audited library. The spec names `@noble/curves`,
-pinned to an exact version. It is not yet a dependency: the collector transport wires
-it in, with real Nostr test vectors.
+`mapBuzzEvent` uses the pinned BIP-340 verifier from `@noble/curves`.
+`createBuzzMapper` remains available for isolated mapper tests.
+
+## Scheduled collection
+
+The outbound-only `homer-buzz` Worker runs every five minutes. It returns 404
+on all HTTP paths. The checked-in configuration disables collection.
+See [ADR 014](../../specs/adr/014-homer-buzz-worker.md) and the
+[collection contract](../../specs/buzz/spec.md#collection).
+
+Each tick reads public NIP-11 info and the reviewed catalog. Only enabled
+channels with relay-signed, matching, non-hidden metadata reach the kind 9
+query. The Worker signs the exact POST body using NIP-98, refuses redirects
+and makes no federated identity fallback. Pages use the relay's composite
+`until` and `before_id` cursor. A non-advancing cursor, 100 full 50-event
+pages in one channel, or a response over 8 MiB fails the sweep. Check for a
+large initial backlog before activation. A saturated channel needs a reviewed
+backfill or a budget change before collection can advance.
+
+The singleton stores the previous successful cursors until every channel
+finishes. Replays overlap by ten minutes. Duplicate ledger receipts are safe.
+The internal `status()` reports Unix seconds and marks failed or 15-minute-old
+runs stale. Logs contain counts and fixed failure codes. Relay policy changes
+and collection failures queue Alerts. Sending those Alerts belongs to ZER-115.
+
+## Qualification and rollback
+
+1. Build the workspace and run `npm test --ignore-scripts -- packages/buzz-collector`.
+   The Node loopback bridge checks actual request bytes. The Worker suite uses
+   disposable keys, local catalog and ledger objects and synthetic responses.
+2. Before activation, qualify against a disposable upstream Buzz relay using
+   `just relay` in the Buzz checkout. In a test transport only, route the
+   signed requests to the local bridge with its canonical URL configured to
+   match the signed URL. Verify the overlap, a tied timestamp page, a hidden
+   channel, a denied request and a replay after interruption. Do not put a
+   production key on a test relay.
+3. Under the deployment gate, verify the target catalog and ledger script
+   names and match `CATALOG_NAME` to the catalog Worker. Provision only the
+   admitted Homer identity from ZER-48 as the 32-byte lowercase hex Worker
+   secret `BUZZ_HOMER_PRIVATE_KEY`. Never use a teammate's credentials.
+4. Enable `BUZZ_COLLECTION_ENABLED` only for an approved environment.
+   Confirm a successful sweep, a duplicate on overlap and the expected ledger
+   history without logging raw relay data. To stop collection, disable the
+   flag and retain the Durable Object and its migration for recovery.

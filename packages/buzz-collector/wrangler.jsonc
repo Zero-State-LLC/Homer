@@ -1,0 +1,28 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "homer-buzz",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-11-18",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "version_metadata": { "binding": "CF_VERSION_METADATA" },
+  "vars": { "BUZZ_COLLECTION_ENABLED": "false", "CATALOG_NAME": "" },
+  "triggers": { "crons": ["*/5 * * * *"] },
+  "durable_objects": {
+    "bindings": [
+      { "name": "BUZZ_COLLECTION", "class_name": "BuzzCollection" },
+      {
+        "name": "BUZZ_CHANNELS",
+        "class_name": "BuzzChannelCatalogObject",
+        "script_name": "homer-catalog",
+      },
+      {
+        "name": "EVENT_LEDGER",
+        "class_name": "EventLedgerObject",
+        "script_name": "homer-event-ledger",
+      },
+    ],
+  },
+  "migrations": [{ "tag": "buzz-collection-v1", "new_sqlite_classes": ["BuzzCollection"] }],
+}

@@ -1,9 +1,4 @@
-import { schnorr } from "@noble/curves/secp256k1.js";
-import { createBuzzMapper } from "./mapping.js";
-
-/** Verify the NIP-01 event id and BIP-340 signature before admitting relay data. */
-export const mapBuzzEvent = createBuzzMapper(schnorr.verify);
-
+export { collectBuzzChannel, type BuzzChannelRun } from "./collection.js";
 export {
   CHANNEL_MESSAGE_KIND,
   COLLECTOR,
@@ -14,6 +9,7 @@ export {
   MAX_TAG_ITEMS,
   MAX_TAGS,
   createBuzzMapper,
+  mapBuzzEvent,
   nostrEventId,
   type BuzzCollectionContext,
   type BuzzMappingResult,
