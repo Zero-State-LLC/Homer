@@ -211,6 +211,9 @@ try {
     "RELAY_OWNER_PUBKEY",
     "-e",
     "BUZZ_REQUIRE_RELAY_MEMBERSHIP=true",
+    // This query-only fixture has no S3 service for Buzz's Git pack store.
+    "-e",
+    "BUZZ_GIT_CONFORMANCE_PROBE=false",
     "-e",
     "BUZZ_AUDIT_ENABLED=false",
     "--entrypoint",
