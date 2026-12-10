@@ -4,6 +4,7 @@
  * Only metadata and a link leave this function; message text, names, attachments, mentions and
  * the raw event never do.
  */
+import { schnorr } from "@noble/curves/secp256k1.js";
 import {
   BUILD_VERSION,
   validateActivityEvent,
@@ -80,7 +81,7 @@ function hexBytes(hex: string): Uint8Array {
   return bytes;
 }
 
-function validContext(context: BuzzCollectionContext | undefined): boolean {
+export function validContext(context: BuzzCollectionContext | undefined): boolean {
   if (!context || typeof context.channel !== "string" || !UUID.test(context.channel)) return false;
   if (typeof context.collectedAt !== "string" || !UTC.test(context.collectedAt)) return false;
   if (Number.isNaN(Date.parse(context.collectedAt))) return false;
@@ -248,3 +249,6 @@ export function createBuzzMapper(verify: SchnorrVerify) {
     return { outcome: "mapped", event: mapped };
   };
 }
+
+/** Verify the NIP-01 event id and BIP-340 signature before admitting relay data. */
+export const mapBuzzEvent = createBuzzMapper(schnorr.verify);

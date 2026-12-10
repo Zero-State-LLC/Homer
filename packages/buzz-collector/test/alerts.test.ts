@@ -223,6 +223,8 @@ describe("what may enter a message", () => {
 
   it("renders every template from its parameters alone", () => {
     const sample: Record<string, Record<string, string>> = {
+      "buzz.relay_changed": { version: "0.3.1", federated: "required" },
+      "buzz.collection_failed": { code: "auth" },
       "fleet.machine_alert": { machineId: "delphi", name: "Delphi", rule: "new-rule" },
       "fleet.collector_stale": { since: "2026-11-25T17:58:00Z" },
       "fleet.machine_stale": { machineId: "delphi", name: "Delphi", since: "2026-11-25T17:58:00Z" },
@@ -238,6 +240,8 @@ describe("what may enter a message", () => {
       return [t.raised(params), t.cleared?.(params) ?? null];
     });
     expect(words).toEqual([
+      ["Buzz relay changed. Version 0.3.1, federated identity required.", null],
+      ["Buzz collection failed (auth). Source Freshness is stale.", "Buzz collection recovered."],
       ["sparkDash rule new-rule on Delphi", "sparkDash rule new-rule on Delphi cleared"],
       [
         "Fleet monitoring has not reported since 2026-11-25T17:58:00Z",

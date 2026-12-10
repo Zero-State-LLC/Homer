@@ -1,0 +1,21 @@
+{
+  "name": "homer-buzz-test",
+  "main": "worker.ts",
+  "compatibility_date": "2026-11-18",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "vars": { "BUZZ_COLLECTION_ENABLED": "true", "CATALOG_NAME": "test" },
+  "durable_objects": {
+    "bindings": [
+      { "name": "BUZZ_COLLECTION", "class_name": "BuzzCollection" },
+      { "name": "BUZZ_CHANNELS", "class_name": "BuzzChannelCatalogObject" },
+      { "name": "EVENT_LEDGER", "class_name": "EventLedgerObject" },
+    ],
+  },
+  "migrations": [
+    {
+      "tag": "test-v1",
+      "new_sqlite_classes": ["BuzzCollection", "BuzzChannelCatalogObject", "EventLedgerObject"],
+    },
+  ],
+}

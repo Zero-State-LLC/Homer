@@ -22,7 +22,7 @@ source migration plan. The live Control Room has not been cut over to Homer.
 | --- | --- |
 | [catalog-worker](packages/catalog-worker/) | `homer-catalog`, for people: catalog API, durable mapping revisions, admin and fleet pages, enrollment; deployment configuration required |
 | [intake-worker](packages/intake-worker/) | `homer-intake`, for machines: signed GitHub webhook, job evidence, the runner controller protocol and Fleet Reports; deployment configuration required |
-| [buzz-collector](packages/buzz-collector/) | Pure mapping of signed Buzz channel messages and Knowledge Flags to Activity Events; signature verification is passed in, transport pending |
+| [buzz-collector](packages/buzz-collector/) | Verifies signed Buzz messages and Knowledge Flags, then appends metadata to the Event Ledger through the scheduled homer-buzz Worker. Collection is disabled pending host qualification and enrollment. |
 | [fleet-collector](packages/fleet-collector/) | The Fleet Collector: a CLI that polls sparkDash and runs Reachability Checks, keeps its event queue on disk, and posts each Fleet Report to `homer-intake` over HTTPS; host service and first live receipt pending |
 | [github-sync](packages/github-sync/) | Runtime repository catalog and safe merged-PR mapping; live deployment and recovery pending |
 | [shared-contracts](packages/shared-contracts/) | Versioned Activity Event, Work Request and Factory Event validation; generated Workers-safe Activity Event validator |

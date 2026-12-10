@@ -51,6 +51,28 @@ const machineAlert: AlertTemplate = {
 };
 
 export const HOMER_ALERT_TEMPLATES: AlertTemplates = Object.freeze({
+  "buzz.relay_changed": {
+    params: { version: "version", federated: ["required", "optional"] },
+    raised: (p) =>
+      `Buzz relay changed. Version ${p["version"]!}, federated identity ${p["federated"]!}.`,
+    runbook: ALERTS_RUNBOOK,
+  },
+  "buzz.collection_failed": {
+    params: {
+      code: [
+        "auth",
+        "federated_identity",
+        "catalog",
+        "relay",
+        "ledger",
+        "channel",
+        "configuration",
+      ],
+    },
+    raised: (p) => `Buzz collection failed (${p["code"]!}). Source Freshness is stale.`,
+    cleared: () => "Buzz collection recovered.",
+    runbook: ALERTS_RUNBOOK,
+  },
   /** `fleet:<machineId>:<rule>` */
   "fleet.machine_alert": machineAlert,
   /** `fleet:collector:stale` */
