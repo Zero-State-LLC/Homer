@@ -21,6 +21,7 @@ export default defineConfig({
           ],
         },
       },
+      "packages/buzz-collector/vitest.config.ts",
       "packages/event-ledger/vitest.config.ts",
       "packages/catalog-worker/vitest.config.ts",
       "packages/intake-worker/vitest.config.ts",
