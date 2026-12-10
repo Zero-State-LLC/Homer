@@ -73,12 +73,17 @@ and collection failures queue Alerts. Sending those Alerts belongs to ZER-115.
 1. Build the workspace and run `npm test --ignore-scripts -- packages/buzz-collector`.
    The Node loopback bridge checks actual request bytes. The Worker suite uses
    disposable keys, local catalog and ledger objects and synthetic responses.
-2. Before activation, qualify against a disposable upstream Buzz relay using
-   `just relay` in the Buzz checkout. In a test transport only, route the
-   signed requests to the local bridge with its canonical URL configured to
-   match the signed URL. Verify the overlap, a tied timestamp page, a hidden
-   channel, a denied request and a replay after interruption. Do not put a
-   production key on a test relay.
+2. On Linux x64 with a local Docker Engine, run `npm run build` and then
+   `node packages/buzz-collector/test/rust-relay.mjs` from the repository root.
+   The Buzz Rust relay workflow runs the same check. It starts the upstream
+   Buzz 0.3.0 release with PostgreSQL 17 and Redis 7 on an internal bridge.
+   The test seeds signed synthetic data directly into the migrated database,
+   then sends real NIP-98 requests to the private container address. It keeps
+   the canonical Host header and publishes no ports. It checks a denied key,
+   a hidden channel, tied timestamps, interrupted appends, replay and overlap.
+   The ledger here is an in-memory set. The Worker suite covers Durable Objects.
+   The test removes its containers, volumes and network on exit. Never supply
+   production keys to it.
 3. Under the deployment gate, verify the target catalog and ledger script
    names and match `CATALOG_NAME` to the catalog Worker. Provision only the
    admitted Homer identity from ZER-48 as the 32-byte lowercase hex Worker

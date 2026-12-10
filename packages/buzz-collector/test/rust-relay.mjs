@@ -50,12 +50,17 @@ function start(name, ...args) {
     ...args,
   ]);
 }
-async function ready(check) {
-  for (let i = 0; i < 60; i++) {
+async function ready(service, check) {
+  const deadline = Date.now() + 45000;
+  for (;;) {
     try {
       return await check();
     } catch (error) {
-      if (i === 59) throw error;
+      if (
+        Date.now() >= deadline ||
+        docker(["inspect", "--format", "{{.State.Running}}", network + "-" + service]) !== "true"
+      )
+        throw error;
     }
     await delay(1000);
   }
@@ -63,12 +68,12 @@ async function ready(check) {
 // All variable SQL inputs below are generated here from UUIDs, hex and integers.
 const binary = (hex) => "decode('" + hex + "','hex')";
 const reader = binary(bytesToHex(member.publicKey));
-function seedEvent(channel, kind, tags, content, key) {
-  const event = { kind, tags, created_at: now, content, pubkey: bytesToHex(key.publicKey) };
+function seedEvent(channel, kind, tags, content, key, timestamp = now) {
+  const event = { kind, tags, created_at: timestamp, content, pubkey: bytesToHex(key.publicKey) };
   const id = nostrEventId(event);
   const sig = bytesToHex(schnorr.sign(hexToBytes(id), key.secretKey));
   return `INSERT INTO events (community_id,id,pubkey,created_at,kind,tags,content,sig,channel_id,d_tag)
-    VALUES ('${community}',${binary(id)},${binary(event.pubkey)},to_timestamp(${now}),${kind},'${JSON.stringify(tags)}','${content}',${binary(sig)},'${channel}',${kind === 39000 ? "'" + channel + "'" : "NULL"});`;
+    VALUES ('${community}',${binary(id)},${binary(event.pubkey)},to_timestamp(${timestamp}),${kind},'${JSON.stringify(tags)}','${content}',${binary(sig)},'${channel}',${kind === 39000 ? "'" + channel + "'" : "NULL"});`;
 }
 function seed() {
   const sql = [
@@ -84,6 +89,9 @@ function seed() {
   }
   for (let i = 0; i <= PAGE_SIZE; i++)
     sql.push(seedEvent(visible, 9, [["h", visible]], "synthetic-" + i, member));
+  insert(sql);
+}
+function insert(sql) {
   docker(
     ["exec", "-i", network + "-db", "psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres"],
     sql.join("\n"),
@@ -118,7 +126,7 @@ async function send(req) {
   });
 }
 async function qualify() {
-  const info = await ready(() => discover(send));
+  const info = await ready("relay", () => discover(send));
   assert.equal(info.self, bytesToHex(relay.publicKey));
   console.log("Rust relay", info.version);
   const ledger = new Set();
@@ -153,17 +161,27 @@ async function qualify() {
   assert.equal(replay.state.failure, null);
   assert.deepEqual(replay.totals, { appended: 1, duplicate: PAGE_SIZE, refused: {} });
   assert.equal(replay.state.cursors[visible], now);
+  insert([
+    seedEvent(visible, 9, [["h", visible]], "late", member, now - 599),
+    seedEvent(visible, 9, [["h", visible]], "outside-window", member, now - 601),
+    seedEvent(visible, 9, [["h", visible]], "future", member, now + 1200),
+  ]);
   const overlap = await run(replay.state);
   assert.equal(overlap.state.failure, null);
-  assert.deepEqual(overlap.totals, { appended: 0, duplicate: PAGE_SIZE + 1, refused: {} });
-  assert.equal(ledger.size, PAGE_SIZE + 1);
+  assert.deepEqual(overlap.totals, {
+    appended: 1,
+    duplicate: PAGE_SIZE + 1,
+    refused: { future_timestamp: 1 },
+  });
+  assert.equal(overlap.state.cursors[visible], now);
+  assert.equal(ledger.size, PAGE_SIZE + 2);
   console.log("Tied page, interruption, replay and overlap passed", ledger.size);
 }
 docker(["network", "create", "--internal", network]);
 try {
   start("db", "-e", "POSTGRES_PASSWORD", "postgres:17-alpine");
   start("cache", "redis:7-alpine");
-  await ready(() =>
+  await ready("db", () =>
     docker(["exec", network + "-db", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]),
   );
   docker([
