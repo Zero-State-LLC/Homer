@@ -78,7 +78,7 @@ function seedEvent(channel, kind, tags, content, key, timestamp = now) {
 function seed() {
   const sql = [
     `INSERT INTO communities(id,host) VALUES ('${community}','${host}');
-    INSERT INTO relay_members(community_id,pubkey,role) VALUES ('${community}',${reader},'member');`,
+    INSERT INTO relay_members(community_id,pubkey,role) VALUES ('${community}','${bytesToHex(member.publicKey)}','member');`,
   ];
   for (const channel of [visible, hidden]) {
     sql.push(`INSERT INTO channels(community_id,id,name,created_by) VALUES ('${community}','${channel}','${channel}',${reader});
