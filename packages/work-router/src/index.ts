@@ -1,3 +1,4 @@
+export { createWorkRouter, type WorkRouter, type RouterLimits } from "./router.js";
 import {
   ROUTING_TECHNICAL_ID,
   ROUTING_VERSION,
