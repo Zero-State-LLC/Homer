@@ -25,7 +25,8 @@ const SETTINGS_FORMAT = `[
   {{json .HostConfig.ReadonlyRootfs}},{{json .HostConfig.CapDrop}},
   {{json .HostConfig.SecurityOpt}},{{json .HostConfig.PidsLimit}},
   {{json .HostConfig.Memory}},{{json .HostConfig.NanoCpus}},{{json .Config.User}},
-  {{json .Config.Cmd}},{{json (index .Config.Labels "${HARNESS_VERSION_LABEL}")}},
+  {{json .Config.Cmd}},{{json .Config.Entrypoint}},
+  {{json (index .Config.Labels "${HARNESS_VERSION_LABEL}")}},
   {{json .Image}}
 ]`.replaceAll("\n", "");
 const NETWORKS_FORMAT =
@@ -41,6 +42,8 @@ export LC_ALL=C
 command -v mktemp >/dev/null
 test ! -e /workspace/.git
 test ! -L /workspace/.git
+probe=$(mktemp -- /workspace/.homer-qualification.XXXXXXXX)
+rm -f -- "$probe"
 for dir in /inputs/ /; do
   test -d "$dir"
   if result=$(mktemp -- "$dir.homer-qualification.XXXXXXXX" 2>&1); then
@@ -166,7 +169,8 @@ export function createOpenHandsDockerObserver(options: ObserverOptions) {
         imageId(harnessImage),
         imageId(proxyImage),
       ]);
-      const [root, caps, security, pids, memory, cpu, user, command, label, image] = tuple(stdout);
+      const [root, caps, security, pids, memory, cpu, user, command, entrypoint, label, image] =
+        tuple(stdout);
       return (
         root === true &&
         JSON.stringify(caps) === '["ALL"]' &&
@@ -185,6 +189,7 @@ export function createOpenHandsDockerObserver(options: ObserverOptions) {
         typeof user === "string" &&
         /^[1-9]\d*:\d+$/.test(user) &&
         JSON.stringify(command) === JSON.stringify(OPENHANDS_COMMAND) &&
+        (entrypoint === null || (Array.isArray(entrypoint) && entrypoint.length === 0)) &&
         label === profile.harnessVersion &&
         DIGEST.test(pinnedHarness) &&
         image === pinnedHarness &&

@@ -11,7 +11,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, normalize, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
   createOpenHandsDockerObserver,
@@ -111,7 +111,8 @@ function validateConfig(config) {
         matches(docker.cloudflareAccountId, OP_REFERENCE),
     );
   }
-  if (docker.subnet !== undefined) requireConfig(matches(docker.subnet, /^(?:\d{1,3}\.){3}0\/24$/));
+  if (docker.subnet !== undefined)
+    requireConfig(matches(docker.subnet, /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}0\/24$/));
   if (docker.memory !== undefined) requireConfig(matches(docker.memory, /^[1-9]\d*[bkmg]$/i));
   if (docker.cpus !== undefined)
     requireConfig(matches(docker.cpus, /^\d+(?:\.\d{1,9})?$/) && Number(docker.cpus) > 0);
@@ -219,8 +220,16 @@ function argumentPath(value) {
   return resolve(value);
 }
 
-async function outputDir(path) {
+function contains(parent, path) {
+  const difference = relative(parent, path);
+  return difference !== ".." && !difference.startsWith("../");
+}
+
+async function outputDir(path, fixturePaths) {
   const out = join(await existingPath(dirname(path)), basename(linuxPath(path)));
+  requireConfig(
+    fixturePaths.every((fixture) => !contains(fixture, out) && !contains(out, fixture)),
+  );
   await mkdir(out, { mode: 0o700 }).catch((error) => {
     if (error.code !== "EEXIST") throw error;
   });
@@ -253,7 +262,12 @@ async function main() {
   positive.inputs.hostPath = await existingPath(positive.inputs.hostPath);
   outsideAllowlist.hostPath = await existingPath(outsideAllowlist.hostPath);
   const validator = await contentValidator(agentsMdChecker);
-  const out = await outputDir(argumentPath(values.out[0]));
+  const out = await outputDir(argumentPath(values.out[0]), [
+    docker.workRoot,
+    docker.runnerClone,
+    positive.inputs.hostPath,
+    outsideAllowlist.hostPath,
+  ]);
   const result = await runOpenHandsQualificationDryRun({
     mode: "wsl2-host",
     docker,

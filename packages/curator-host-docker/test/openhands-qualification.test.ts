@@ -366,7 +366,11 @@ describe("OpenHands Qualification (mode: ci-double)", () => {
 
     const git = calls.filter(({ program }) => program === "git");
     for (const { env } of git) {
-      expect(env).toMatchObject({ GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1" });
+      expect(env).toMatchObject({
+        GIT_TERMINAL_PROMPT: "0",
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+      });
     }
     expect(git.map(({ args }) => args[4])).toEqual([
       "rev-parse",
@@ -595,7 +599,9 @@ const target = {
 } satisfies DockerSessionTarget;
 
 interface ObserverDouble {
-  readonly settings?: Partial<Record<"readonly" | "capDrop" | "pids" | "proxyId", unknown>>;
+  readonly settings?: Partial<
+    Record<"readonly" | "capDrop" | "pids" | "proxyId" | "entrypoint", unknown>
+  >;
   readonly internal?: boolean;
   readonly dns?: string[];
   readonly networks?: string;
@@ -620,6 +626,7 @@ function observerDouble(options: ObserverDouble = {}) {
     capDrop = ["ALL"],
     pids = 512,
     proxyId: actualProxy = proxyId,
+    entrypoint = null,
   } = options.settings ?? {};
   const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
   const fail = { code: 1, stdout: "", stderr: transcriptCanary };
@@ -644,6 +651,7 @@ function observerDouble(options: ObserverDouble = {}) {
             4e9,
             "1000:1000",
             ["openhands", "acp"],
+            ...(format.includes("{{json .Config.Entrypoint}}") ? [entrypoint] : []),
             profile.harnessVersion,
             harnessId,
           ]),
@@ -714,6 +722,9 @@ describe("OpenHands Docker observer (CI double)", () => {
     const writeProbe = calls.find(([cmd]) => cmd === "exec");
     expect(writeProbe?.slice(0, 5)).toEqual(["exec", "--", target.container, "/bin/sh", "-c"]);
     expect(writeProbe?.at(-1)).toContain("/workspace/.git");
+    expect(writeProbe?.at(-1)).toContain(
+      'probe=$(mktemp -- /workspace/.homer-qualification.XXXXXXXX)\nrm -f -- "$probe"',
+    );
     expect(
       calls
         .filter((args) => args.includes("inspect"))
@@ -721,7 +732,19 @@ describe("OpenHands Docker observer (CI double)", () => {
     ).toBe(true);
   });
 
+  test.each([{ entrypoint: null }, { entrypoint: [] }])(
+    "allows an empty Docker Entrypoint %j",
+    async (settings) => {
+      const { observe, run } = observerDouble({ settings });
+      expect((await observe(target, new AbortController().signal)).containerSettings).toBe(true);
+      expect(
+        run.mock.calls.some(([, args]) => args.join(" ").includes("{{json .Config.Entrypoint}}")),
+      ).toBe(true);
+    },
+  );
+
   test.each([
+    ["empty Entrypoint", { entrypoint: ["/bin/sh", "-c"] }],
     ["read-only", { readonly: false }],
     ["cap-drop ALL", { capDrop: null }],
     ["pids-limit", { pids: 0 }],
@@ -792,9 +815,9 @@ async function cliFixture() {
   return {
     config,
     out,
-    run: async () => {
+    run: async (output = out) => {
       await writeFile(configPath, JSON.stringify(config));
-      return exec(process.execPath, [cli, "--config", configPath, "--out", out]);
+      return exec(process.execPath, [cli, "--config", configPath, "--out", output]);
     },
   };
 }
@@ -807,6 +830,7 @@ describe("OpenHands qualification CLI", () => {
     ["local provider", { profile: { provider: "local" } }],
     ["Windows path", { docker: { runnerClone: "C:\\fixture" } }],
     ["mounted Windows drive", { docker: { workRoot: "/mnt/c/fixture" } }],
+    ["invalid subnet octet", { docker: { subnet: "999.1.1.0/24" } }],
   ])("rejects %s before creating output", async (_name, overrides) => {
     const { config, out, run } = await cliFixture();
     if ("docker" in overrides) Object.assign(config.docker, overrides.docker);
@@ -828,10 +852,31 @@ describe("OpenHands qualification CLI", () => {
     expect(await readdir(config.docker.runnerClone)).toEqual([]);
   });
 
+  test("refuses output overlapping canonical fixture paths", async () => {
+    const { config, out, run } = await cliFixture();
+    const { runnerClone, workRoot } = config.docker;
+    const paths = [
+      runnerClone,
+      workRoot,
+      config.positive.inputs.hostPath,
+      config.outsideAllowlist.hostPath,
+    ];
+    await symlink(workRoot, out);
+    for (const path of [...paths, out]) {
+      const nested = join(path, "output");
+      await expect(run(nested)).rejects.toMatchObject({ code: 1, stdout: "" });
+      await expect(lstat(nested)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    await expect(run(runnerClone)).rejects.toMatchObject({ code: 1, stdout: "" });
+    await expect(run(join(workRoot, ".."))).rejects.toMatchObject({ code: 1, stdout: "" });
+    expect(await readdir(runnerClone)).toEqual([]);
+  });
+
   test.skipIf(process.platform === "linux" && /wsl2/i.test(release()))(
     "writes only a private, redacted failure receipt on a non-WSL2 host",
     async () => {
-      const { out, run } = await cliFixture();
+      const { config, out, run } = await cliFixture();
+      Object.assign(config.docker, { subnet: "198.51.100.0/24" });
       const failure: unknown = await run().catch((error: unknown) => error);
       expect(failure).toMatchObject({ code: 1, stderr: "" });
       const json = await readFile(join(out, "receipt.json"), "utf8");

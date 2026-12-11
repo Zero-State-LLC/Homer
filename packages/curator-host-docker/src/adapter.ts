@@ -231,6 +231,7 @@ export class DockerHostAdapter implements HostAdapter {
               GIT_NO_REPLACE_OBJECTS: "1",
               GIT_TERMINAL_PROMPT: "0",
               GIT_CONFIG_NOSYSTEM: "1",
+              GIT_CONFIG_GLOBAL: "/dev/null",
             },
           }
         : undefined,

@@ -21,7 +21,8 @@ Set `mode` to `"wsl2-host"` and supply the full `candidateCommitSha` and
 
 - `docker` contains `hostId`, `runnerClone`, `workRoot`, a digest-pinned Node
   `proxyImage`, and credential references in `onePassword` or `secretsDir`.
-  Cloudflare needs `cloudflareAccountId` or its `op://` reference.
+  Cloudflare needs `cloudflareAccountId` or its `op://` reference. Optional
+  settings are `subnet` (IPv4 `/24`), `memory`, `cpus`, and `user` (`uid` and `gid`).
 - `profile` contains `revision`, `harness: "openhands"`, `harnessVersion`,
   `provider`, `model`, `host` matching `docker.hostId`, and
   `permissionPolicy: "curator-default"`.
