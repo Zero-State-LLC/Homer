@@ -27,10 +27,9 @@ Supply the two full commit SHAs and digest-pinned images as shown below.
   `mustInclude`. Contents match after normalizing CRLF and stripping trailing
   newlines. Every listed substring must appear.
 - `outsideAllowlist` contains the second fixture's `hostPath` and `flags`.
-  Use unique Event Keys and links within each fixture.
+  Each fixture needs at least one flag, with unique Event Keys and links.
 
 Redacted `qualification.json` example
-
 
 ```json
 {
@@ -64,17 +63,23 @@ Redacted `qualification.json` example
     "addressedEventKey": "github:knowledge.flagged:fixture",
     "expectedEdit": { "path": "CONTEXT.md", "mustInclude": ["An Activity Event is immutable."] }
   },
-  "outsideAllowlist": { "hostPath": "/home/operator/qualification/negative-inputs", "flags": [] }
+  "outsideAllowlist": {
+    "hostPath": "/home/operator/qualification/negative-inputs",
+    "flags": [
+      { "eventKey": "github:knowledge.flagged:deny-probe", "link": "https://fixtures.example/deny-probe", "complete": true }
+    ]
+  }
 }
 ```
 
 Use absolute host paths. Fixture directories must be owned by the invoking user
 and contain only regular non-dotfiles. Keep both fixtures and the output disjoint
 from the runner clone, work root and secrets directory. Keep the output disjoint
-from both fixtures. For `AGENTS.md` edits, set `agentsMdChecker` to the pinned
-`scripts/check-agents-md.sh`. The CLI writes `receipt.json` and `diff/` to a new
-or empty `0700` directory. All six checks must pass for exit zero. Preflight
-failures print `PREFLIGHT_FAILED:<CODE>` to stderr.
+from both fixtures and the candidate checkout. For `AGENTS.md` edits, set
+`agentsMdChecker` to the pinned `scripts/check-agents-md.sh`. The CLI writes
+`receipt.json` and `diff/` to a new or empty `0700` directory. All six checks
+must pass for exit zero. Preflight failures print `PREFLIGHT_FAILED:<CODE>` to
+stderr.
 
 ## Candidate image contract
 
@@ -82,9 +87,10 @@ Choose one tool-capable model from `anthropic`, `openai` or `cloudflare`. Have
 both digest-pinned images available locally. The Harness image must label
 `homer.curator.harness-version` with the Curator Profile's version, set
 `ENTRYPOINT []` and declare no `VOLUME`. It must put `openhands` on `PATH` so
-the Host Adapter can launch `openhands acp` over stdio. Map
-`CURATOR_PROVIDER`, `CURATOR_MODEL`, the optional `CURATOR_BASE_URL` and the
-selected credential into OpenHands. Honor the HTTP proxy environment and
+the Host Adapter can launch `openhands acp` over stdio. It must request ACP
+permissions with `toolCall.kind` and `toolCall.locations` using absolute
+container paths. Map `CURATOR_PROVIDER`, `CURATOR_MODEL`, the optional
+`CURATOR_BASE_URL` and the selected credential into OpenHands. Honor the HTTP proxy environment and
 provide `/bin/sh` and `mktemp`. OpenHands must run under an arbitrary non-root
 `uid:gid` with a read-only root and writable `HOME=/tmp`. The current Host
 Adapter rejects `local`.

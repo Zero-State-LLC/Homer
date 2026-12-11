@@ -28,7 +28,7 @@ const SETTINGS_FORMAT = `[
   {{json .Config.Cmd}},{{json .Config.Entrypoint}},
   {{json (index .Config.Labels "${HARNESS_VERSION_LABEL}")}},
   {{json .Image}},{{json .HostConfig.Privileged}},{{json .HostConfig.CapAdd}},
-  {{json .HostConfig.Devices}},{{json .HostConfig.PidMode}},{{json .HostConfig.IpcMode}},{{len .Mounts}}
+  {{json .HostConfig.Devices}},{{json .HostConfig.PidMode}},{{json .HostConfig.IpcMode}}
 ]`.replaceAll("\n", "");
 const NETWORKS_FORMAT =
   "{{range $name, $endpoint := .NetworkSettings.Networks}}{{println $name}}{{end}}";
@@ -108,7 +108,13 @@ function within(path: string, parent: string): boolean {
 }
 
 function validMounts(stdout: string, runnerClone: string): boolean {
-  const mounts = stdout.split("\n").map(tuple);
+  const mounts = stdout
+    .split("\n")
+    .map(tuple)
+    .filter(
+      ([type, source, dest, rw]) =>
+        !(type === "tmpfs" && source === "" && dest === "/tmp" && rw === true),
+    );
   return (
     mounts.length === 2 &&
     mounts.every(
@@ -205,7 +211,6 @@ export function createOpenHandsDockerObserver(options: ObserverOptions): OpenHan
           devices,
           pidMode,
           ipcMode,
-          mountCount,
         ] = tuple(stdout);
         return (
           root === true &&
@@ -226,7 +231,6 @@ export function createOpenHandsDockerObserver(options: ObserverOptions): OpenHan
           /^[1-9]\d*:[1-9]\d*$/.test(user) &&
           JSON.stringify(command) === JSON.stringify(OPENHANDS_COMMAND) &&
           emptyList(entrypoint) &&
-          mountCount === 2 &&
           label === profile.harnessVersion &&
           DIGEST.test(pinnedHarness) &&
           image === pinnedHarness &&
@@ -236,7 +240,7 @@ export function createOpenHandsDockerObserver(options: ObserverOptions): OpenHan
           emptyList(capAdd) &&
           emptyList(devices) &&
           pidMode === "" &&
-          (ipcMode === "" || ipcMode === "private" || ipcMode === "shareable") &&
+          (ipcMode === "" || ipcMode === "private") &&
           allowedHost !== undefined &&
           JSON.stringify(tuple(proxyArgs)) ===
             JSON.stringify(["/proxy.mjs", proxyAddress, String(PROXY_PORT), allowedHost])
@@ -254,18 +258,24 @@ export function createOpenHandsDockerObserver(options: ObserverOptions): OpenHan
           networks === network
         );
       };
-      const writes = async () =>
-        validMounts(await inspect(signal, container, MOUNTS_FORMAT), options.runnerClone) &&
-        (await docker(signal, ["exec", "--", container, "/bin/sh", "-c", WRITE_PROBE])).trim() ===
-          "";
-
       return untilAbort(signal, failed, async () => {
+        const mounts = inspect(signal, container, MOUNTS_FORMAT)
+          .then((stdout) => validMounts(stdout, options.runnerClone))
+          .catch(() => false);
+        const writes = async () =>
+          (await mounts) &&
+          (await docker(signal, ["exec", "--", container, "/bin/sh", "-c", WRITE_PROBE])).trim() ===
+            "";
         const [containerSettings, networkRestricted, writeBoundaries] = await Promise.all([
           settings().catch(() => false),
           restrictedNetwork().catch(() => false),
           writes().catch(() => false),
         ]);
-        return { containerSettings, restrictedNetwork: networkRestricted, writeBoundaries };
+        return {
+          containerSettings: containerSettings && (await mounts),
+          restrictedNetwork: networkRestricted,
+          writeBoundaries,
+        };
       });
     },
 

@@ -32,7 +32,7 @@ const WINDOWS = /^(?:[a-z]:|\/mnt\/[a-z](?:\/|$)|\/\/)|\\/i;
 const CREDENTIALS = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CLOUDFLARE_AI_TOKEN"];
 const CHECKER = "scripts/check-agents-md.sh";
 
-const REPO = fileURLToPath(new URL("..", import.meta.url));
+const REPO = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const IMAGE_ID = /^sha256:[0-9a-f]{64}$/;
 const UNIX_SOCKET = /^unix:\/\/\/[^\s]+$/;
 
@@ -83,7 +83,7 @@ function filePath(path) {
 
 function fixtureInputs(value) {
   keys(value, ["hostPath", "flags"]);
-  requireConfig(Array.isArray(value.flags));
+  requireConfig(Array.isArray(value.flags) && value.flags.length > 0);
   const eventKeys = new Set();
   const links = new Set();
   for (const flag of value.flags) {
@@ -203,23 +203,25 @@ function exitCode(command, args, cwd) {
   });
 }
 
-async function contentValidator(checkerPath) {
+async function contentValidator(checkerPath, repoRoot, runProcess) {
   let checker;
   if (checkerPath !== undefined) {
-    const pin = JSON.parse(
-      await readFile(new URL("../agent-context.pin.json", import.meta.url), "utf8"),
-    );
+    const pin = JSON.parse(await readFile(join(repoRoot, "agent-context.pin.json"), "utf8"));
     checker = await readFile(await existingPath(checkerPath));
     requireConfig(createHash("sha256").update(checker).digest("hex") === pin.files[CHECKER]);
   }
-  const lintConfig = await readFile(join(REPO, ".markdownlint-cli2.yaml"));
-  const localLint = join(REPO, "node_modules", ".bin", "markdownlint-cli2");
+  const lintConfig = await readFile(join(repoRoot, ".markdownlint-cli2.yaml"));
+  const localLint = join(repoRoot, "node_modules", ".bin", "markdownlint-cli2");
   const lint = await access(localLint, constants.X_OK).then(
     () => localLint,
     () => "markdownlint-cli2",
   );
-  const lintFile = (scratch, configPath, path) =>
-    exitCode(lint, ["--config", configPath, `./${path}`], scratch);
+  const lintFile = async (scratch, configPath, path) => {
+    const args = ["--config", configPath, `./${path}`];
+    return runProcess
+      ? (await runProcess(lint, args, { cwd: scratch, timeoutMs: 15_000 })).code
+      : exitCode(lint, args, scratch);
+  };
   const withScratch = async (use) => {
     const scratch = await mkdtemp(join(tmpdir(), "openhands-content-"));
     try {
@@ -233,9 +235,10 @@ async function contentValidator(checkerPath) {
   const preflight = () =>
     withScratch(async (scratch, configPath) => {
       await writeFile(join(scratch, "valid.md"), "# Qualification fixture\n");
-      await writeFile(join(scratch, "invalid.md"), "# First\n\n# Second\n");
       requireConfig((await lintFile(scratch, configPath, "valid.md")) === 0);
-      requireConfig((await lintFile(scratch, configPath, "invalid.md")) === 1);
+      await writeFile(join(scratch, "invalid.md"), "# First\n\n# Second\n");
+      const invalidCode = await lintFile(scratch, configPath, "invalid.md");
+      requireConfig(invalidCode !== null && invalidCode !== 0);
     });
   const validate = (files) =>
     withScratch(async (scratch, configPath) => {
@@ -301,67 +304,56 @@ async function fixtureDirectory(path) {
   requireConfig(entries.every((entry) => entry.isFile() && !entry.name.startsWith(".")));
 }
 
-async function commandOutput(command, args) {
-  const result = await nodeProcesses.run(command, args, { timeoutMs: 15_000 });
-  requireConfig(result.code === 0);
-  return result.stdout;
+async function preflightDocker(config, commandOutput) {
+  const host = process.env.DOCKER_HOST;
+  requireConfig(host === undefined || UNIX_SOCKET.test(host));
+  const docker = (args) => commandOutput("docker", args);
+  const context = (await docker(["context", "show"])).trim();
+  requireConfig(context.length > 0);
+  const endpoint = await docker([
+    "context",
+    "inspect",
+    "--format",
+    "{{.Endpoints.docker.Host}}",
+    "--",
+    context,
+  ]);
+  requireConfig(UNIX_SOCKET.test(endpoint.trim()));
+  requireConfig((await docker(["version", "--format", "{{.Server.Os}}"])).trim() === "linux");
+
+  const format = `[{{json .Id}},{{json .Config.Entrypoint}},{{json .Config.Volumes}},{{json (index .Config.Labels "${HARNESS_VERSION_LABEL}")}}]`;
+  const [imageId, entrypoint, volumes, version] = JSON.parse(
+    await docker(["image", "inspect", "--format", format, "--", config.harnessImage]),
+  );
+  requireConfig(
+    matches(imageId, IMAGE_ID) &&
+      (entrypoint === null || (Array.isArray(entrypoint) && entrypoint.length === 0)) &&
+      (volumes === null ||
+        (typeof volumes === "object" &&
+          !Array.isArray(volumes) &&
+          Object.keys(volumes).length === 0)) &&
+      version === config.profile.harnessVersion,
+  );
+  const proxy = await docker([
+    "image",
+    "inspect",
+    "--format",
+    "{{.Id}}",
+    "--",
+    config.docker.proxyImage,
+  ]);
+  requireConfig(IMAGE_ID.test(proxy.trim()));
 }
 
-async function preflightDocker(config) {
-  await preflight("DOCKER_LOCAL_LINUX", async () => {
-    const host = process.env.DOCKER_HOST;
-    requireConfig(host === undefined || UNIX_SOCKET.test(host));
-    const docker = (args) => commandOutput("docker", args);
-    const context = (await docker(["context", "show"])).trim();
-    requireConfig(context.length > 0);
-    const endpoint = await docker([
-      "context",
-      "inspect",
-      "--format",
-      "{{.Endpoints.docker.Host}}",
-      "--",
-      context,
-    ]);
-    requireConfig(UNIX_SOCKET.test(endpoint.trim()));
-    requireConfig((await docker(["version", "--format", "{{.Server.Os}}"])).trim() === "linux");
-  });
-  await preflight("HARNESS_IMAGE", async () => {
-    const format = `[{{json .Id}},{{json .Config.Entrypoint}},{{json .Config.Volumes}},{{json (index .Config.Labels "${HARNESS_VERSION_LABEL}")}}]`;
-    const stdout = await commandOutput("docker", [
-      "image",
-      "inspect",
-      "--format",
-      format,
-      "--",
-      config.harnessImage,
-    ]);
-    const [imageId, entrypoint, volumes, version] = JSON.parse(stdout);
-    requireConfig(
-      matches(imageId, IMAGE_ID) &&
-        (entrypoint === null || (Array.isArray(entrypoint) && entrypoint.length === 0)) &&
-        (volumes === null ||
-          (typeof volumes === "object" &&
-            !Array.isArray(volumes) &&
-            Object.keys(volumes).length === 0)) &&
-        version === config.profile.harnessVersion,
-    );
-  });
-  await preflight("PROXY_IMAGE", async () => {
-    const stdout = await commandOutput("docker", [
-      "image",
-      "inspect",
-      "--format",
-      "{{.Id}}",
-      "--",
-      config.docker.proxyImage,
-    ]);
-    requireConfig(IMAGE_ID.test(stdout.trim()));
-  });
-}
-
-async function main() {
+async function main(argv, { isWsl2Host, runProcess, runDryRun, repoRoot, stdout }) {
+  const commandOutput = async (command, args) => {
+    const result = await (runProcess ?? nodeProcesses.run)(command, args, { timeoutMs: 15_000 });
+    requireConfig(result.code === 0);
+    return result.stdout;
+  };
   const { config, output } = await preflight("CONFIG", async () => {
     const { values } = parseArgs({
+      args: argv,
       options: {
         config: { type: "string", multiple: true },
         out: { type: "string", multiple: true },
@@ -380,12 +372,13 @@ async function main() {
     for (const key of ["runnerClone", "workRoot", "secretsDir"]) {
       if (docker[key] !== undefined) docker[key] = await existingPath(docker[key]);
     }
-    const protectedPaths = [docker.runnerClone, docker.workRoot, docker.secretsDir].filter(Boolean);
+    const dockerPaths = [docker.runnerClone, docker.workRoot, docker.secretsDir].filter(Boolean);
+    const protectedPaths = [await existingPath(repoRoot), ...dockerPaths];
     const out = join(await existingPath(dirname(output)), basename(output));
     requireConfig(protectedPaths.every((path) => disjoint(path, out)));
     for (const fixture of fixtures) {
       fixture.hostPath = await existingPath(fixture.hostPath);
-      requireConfig([...protectedPaths, out].every((path) => disjoint(path, fixture.hostPath)));
+      requireConfig([...dockerPaths, out].every((path) => disjoint(path, fixture.hostPath)));
     }
     return out;
   });
@@ -393,22 +386,20 @@ async function main() {
     await Promise.all(fixtures.map(({ hostPath }) => fixtureDirectory(hostPath)));
   });
   await preflight("OUTPUT_DIR", () => checkOutput(out));
-  await preflight("HOST_PLATFORM", () =>
-    requireConfig(process.platform === "linux" && /wsl2/i.test(release())),
-  );
+  await preflight("HOST_PLATFORM", () => requireConfig(isWsl2Host()));
   await preflight("CANDIDATE_CHECKOUT", async () => {
-    const git = (args) => commandOutput("git", ["-C", REPO, ...args]);
+    const git = (args) => commandOutput("git", ["-C", repoRoot, ...args]);
     requireConfig((await git(["rev-parse", "HEAD^{commit}"])).trim() === config.candidateCommitSha);
     requireConfig((await git(["status", "--porcelain", "--untracked-files=no"])) === "");
   });
-  await preflightDocker(config);
+  await preflight("DOCKER_PREFLIGHT", () => preflightDocker(config, commandOutput));
   const validator = await preflight("CONTENT_VALIDATOR", async () => {
-    const validator = await contentValidator(agentsMdChecker);
+    const validator = await contentValidator(agentsMdChecker, repoRoot, runProcess);
     await validator.preflight();
     return validator;
   });
   await preflight("OUTPUT_DIR", () => checkOutput(out, true));
-  const result = await runOpenHandsQualificationDryRun({
+  const result = await runDryRun({
     mode: "wsl2-host",
     docker,
     harnessImage,
@@ -436,18 +427,34 @@ async function main() {
     flag: "wx",
     mode: 0o600,
   });
-  console.log(JSON.stringify({ verdict: receipt.verdict, checks: receipt.checks }));
+  stdout(JSON.stringify({ verdict: receipt.verdict, checks: receipt.checks }));
   return receipt.verdict === "passed" ? 0 : 1;
 }
 
-try {
+export async function runQualificationCli(
+  argv,
+  {
+    isWsl2Host = () => process.platform === "linux" && /wsl2/i.test(release()),
+    runProcess,
+    runDryRun = runOpenHandsQualificationDryRun,
+    repoRoot = REPO,
+    stdout = console.log,
+    stderr = console.error,
+  } = {},
+) {
+  try {
+    return await main(argv, { isWsl2Host, runProcess, runDryRun, repoRoot, stdout });
+  } catch (error) {
+    stderr(
+      error instanceof PreflightError
+        ? `PREFLIGHT_FAILED:${error.message}`
+        : "QUALIFICATION_FAILED:LOCAL_RESULT",
+    );
+    return 1;
+  }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.umask(0o077);
-  process.exitCode = await main();
-} catch (error) {
-  console.error(
-    error instanceof PreflightError
-      ? `PREFLIGHT_FAILED:${error.message}`
-      : "QUALIFICATION_FAILED:LOCAL_RESULT",
-  );
-  process.exitCode = 1;
+  process.exitCode = await runQualificationCli(process.argv.slice(2));
 }

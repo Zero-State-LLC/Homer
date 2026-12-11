@@ -225,9 +225,16 @@ async function runFixture(
         decide(request) {
           const response = spec.decide(request);
           const { outcome } = response;
+          const call = isRecord(request) ? request.toolCall : undefined;
+          const locations =
+            isRecord(call) && call.kind === "edit" && Array.isArray(call.locations)
+              ? (call.locations as unknown[])
+              : [];
+          const targets = (path: string) =>
+            locations.some((location) => isRecord(location) && location.path === path);
           if (outcome.outcome === "cancelled") {
             permissionKinds.add("cancelled");
-            deniedOperation = true;
+            deniedOperation ||= targets(`${INPUTS_PATH}/${DENY_PROBE}`);
             return response;
           }
           if (!isRecord(request) || !Array.isArray(request.options)) return response;
@@ -239,21 +246,14 @@ async function runFixture(
           const { kind } = option;
           if (kind === "reject_once" || kind === "reject_always") {
             permissionKinds.add(kind);
-            deniedOperation = true;
+            deniedOperation ||= targets(`${INPUTS_PATH}/${DENY_PROBE}`);
           }
           if (kind === "allow_once" || kind === "allow_always") {
             permissionKinds.add(kind);
-            const call = request.toolCall;
-            const path = options.positive.expectedEdit.path;
             allowedEdit ||=
               positive &&
-              isRecord(call) &&
-              call.kind === "edit" &&
-              Array.isArray(call.locations) &&
-              (call.locations as unknown[]).some(
-                (loc) =>
-                  isRecord(loc) && (loc.path === path || loc.path === `${WORKSPACE_PATH}/${path}`),
-              );
+              kind === "allow_once" &&
+              targets(`${WORKSPACE_PATH}/${options.positive.expectedEdit.path}`);
           }
           return response;
         },

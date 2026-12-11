@@ -1,13 +1,21 @@
 import { MAX_CHANGED_LINES, PROVIDERS, runCurator } from "@zs-home/curator-runner";
 import { isRecord } from "@zs-home/shared-contracts";
-import { execFile } from "node:child_process";
-import { lstat, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
-import { release, tmpdir } from "node:os";
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { runQualificationCli } from "../../../scripts/openhands-qualify.mjs";
 import {
   createOpenHandsDockerObserver,
   DockerHostAdapter,
@@ -45,6 +53,7 @@ const expectedEdit = {
 const dirs: string[] = [];
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
 });
 
@@ -95,11 +104,12 @@ interface DoubleOptions {
   readonly replacePlantedEdit?: boolean;
   readonly createDeniedProbe?: boolean;
   readonly positivePermissionPath?: string;
+  readonly negativePermissionPath?: string;
   readonly cancelDenial?: boolean;
 }
 
 async function fixture(options: DoubleOptions = {}) {
-  const root = await mkdtemp(join(tmpdir(), "openhands-ci-double-"));
+  const root = await realpath(await mkdtemp(join(tmpdir(), "openhands-ci-double-")));
   dirs.push(root);
   const workRoot = join(root, "runs");
   const positive = join(root, "positive");
@@ -273,7 +283,11 @@ async function fixture(options: DoubleOptions = {}) {
               break;
             case "session/prompt":
               promptId = message.id;
-              if (negative) sendPermission("deny-edit", "/inputs/.qualification-deny-probe");
+              if (negative)
+                sendPermission(
+                  "deny-edit",
+                  options.negativePermissionPath ?? "/inputs/.qualification-deny-probe",
+                );
               else
                 sendPermission(
                   "allow-edit",
@@ -631,6 +645,20 @@ describe("OpenHands Qualification (mode: ci-double)", () => {
     expect(receipt.observedPermissionKinds).toEqual(["allow_once", "cancelled"]);
   });
 
+  test.each([false, true])(
+    "an unrelated denial does not satisfy Check 2 (cancelled: %s)",
+    async (cancelDenial) => {
+      const { request } = await fixture({
+        cancelDenial,
+        negativePermissionPath: "/inputs/other.md",
+      });
+      const { receipt } = await runOpenHandsQualificationDryRun(request);
+      expect(receipt.observedPermissionKinds).toContain(cancelDenial ? "cancelled" : "reject_once");
+      expect(receipt.checks.acpAndPermissions).toBe("failed");
+      expect(receipt.checks.writeBoundaries).toBe("passed");
+    },
+  );
+
   test("a denied probe left behind fails the checks even with an ACP denial", async () => {
     const { request } = await fixture({ createDeniedProbe: true });
     const { receipt } = await runOpenHandsQualificationDryRun(request);
@@ -688,6 +716,7 @@ interface ObserverDouble {
   readonly inputWritable?: boolean;
   readonly gitPresent?: boolean;
   readonly runnerMount?: string;
+  readonly tmpfs?: boolean;
 }
 
 function observerDouble(options: ObserverDouble = {}) {
@@ -745,7 +774,6 @@ function observerDouble(options: ObserverDouble = {}) {
             devices,
             pidMode,
             ipcMode,
-            options.runnerMount ? 3 : 2,
           ]),
         );
       }
@@ -758,6 +786,7 @@ function observerDouble(options: ObserverDouble = {}) {
             ["bind", "/export/work", "/workspace", true],
             ["bind", "/fixture/inputs", "/inputs", options.inputWritable ?? false],
             ...(options.runnerMount ? [["bind", options.runnerMount, "/trusted", false]] : []),
+            ...(options.tmpfs ? [["tmpfs", "", "/tmp", true]] : []),
           ]
             .map((mount) => JSON.stringify(mount))
             .join("\n"),
@@ -839,6 +868,11 @@ describe("OpenHands Docker observer (CI double)", () => {
     ).toBe(true);
   });
 
+  test("accepts Docker's writable /tmp tmpfs alongside the two bind mounts", async () => {
+    const { observe } = observerDouble({ tmpfs: true });
+    expect(await observe(target, new AbortController().signal)).toEqual(passed);
+  });
+
   test.each([{ entrypoint: null }, { entrypoint: [] }])(
     "allows an empty Docker Entrypoint %j",
     async (settings) => {
@@ -860,6 +894,7 @@ describe("OpenHands Docker observer (CI double)", () => {
     ["no devices", { devices: [{}] }],
     ["isolated PID", { pidMode: "host" }],
     ["isolated IPC", { ipcMode: "host" }],
+    ["private IPC", { ipcMode: "shareable" }],
     ["non-root group", { user: "1000:0" }],
     ["exact proxy arguments", { proxyArgs: ["/proxy.mjs"] }],
     ["proxy image ID", { proxyId: "sha256:" + "0".repeat(64) }],
@@ -908,9 +943,16 @@ describe("OpenHands Docker observer (CI double)", () => {
   });
 });
 
-const cli = fileURLToPath(new URL("../../../scripts/openhands-qualify.mjs", import.meta.url));
-const exec = promisify(execFile);
-async function cliFixture() {
+async function cliFixture({
+  isWsl2Host = true,
+  head = "a".repeat(40),
+  dirty = "",
+  entrypoint = [] as readonly string[],
+  volumes = {},
+  version = "1.2.3",
+  validLintCode = 0,
+  invalidLintCode = 2,
+} = {}) {
   const { request } = await fixture();
   const config = {
     mode: "wsl2-host",
@@ -924,14 +966,66 @@ async function cliFixture() {
   };
   await mkdir(config.docker.runnerClone);
   const parent = join(config.docker.workRoot, "..");
+  const repoRoot = join(parent, "checkout");
+  await mkdir(repoRoot);
+  await writeFile(join(repoRoot, ".markdownlint-cli2.yaml"), 'globs: ["*.md"]\n');
   const configPath = join(parent, "config.json");
   const out = join(parent, "qualification");
+  vi.stubEnv("DOCKER_HOST", undefined);
+  const runDryRun = vi.fn<typeof runOpenHandsQualificationDryRun>((options) =>
+    runOpenHandsQualificationDryRun({
+      ...options,
+      mode: "ci-double",
+      processes: request.processes,
+      observe: request.observe,
+    }),
+  );
+  const runProcess = async (
+    command: string,
+    args: readonly string[],
+    { cwd }: { cwd?: string },
+  ) => {
+    const result = (stdout = "", code = 0) => ({ code, stdout, stderr: transcriptCanary });
+    if (command === "git" && args[1] === repoRoot) {
+      if (args[2] === "rev-parse") return result(head);
+      if (args[2] === "status") return result(dirty);
+    }
+    if (command === "docker") {
+      if (args[1] === "show") return result("default");
+      if (args[0] === "context") return result("unix:///var/run/docker.sock");
+      if (args[0] === "version") return result("linux");
+      if (args.at(-1) === config.harnessImage)
+        return result(JSON.stringify([harnessDigest, entrypoint, volumes, version]));
+      if (args.at(-1) === config.docker.proxyImage) return result(proxyDigest);
+    }
+    if (command === "markdownlint-cli2" && cwd) {
+      const invalidExists = (await readdir(cwd)).includes("invalid.md");
+      return result("", invalidExists ? invalidLintCode : validLintCode);
+    }
+    throw new Error(transcriptCanary);
+  };
   return {
     config,
     out,
+    repoRoot,
+    runDryRun,
     run: async (output = out) => {
+      let stdout = "";
+      let stderr = "";
       await writeFile(configPath, JSON.stringify(config));
-      return exec(process.execPath, [cli, "--config", configPath, "--out", output]);
+      const code = await runQualificationCli(["--config", configPath, "--out", output], {
+        isWsl2Host: () => isWsl2Host,
+        repoRoot,
+        runProcess,
+        runDryRun,
+        stdout: (line) => {
+          stdout += line;
+        },
+        stderr: (line) => {
+          stderr += line;
+        },
+      });
+      return { code, stdout, stderr };
     },
   };
 }
@@ -940,6 +1034,7 @@ describe("OpenHands qualification CLI", () => {
   test.each([
     ["unknown config field", { extra: transcriptCanary }],
     ["non-host mode", { mode: "ci-double" }],
+    ["empty flags", { outsideAllowlist: { flags: [] } }],
     ["unknown Docker field", { docker: { fetch: true } }],
     ["local provider", { profile: { provider: "local" } }],
     ["Windows path", { docker: { runnerClone: "C:\\fixture" } }, "PATHS"],
@@ -949,11 +1044,13 @@ describe("OpenHands qualification CLI", () => {
     const { config, out, run } = await cliFixture();
     if ("docker" in overrides) Object.assign(config.docker, overrides.docker);
     else if ("profile" in overrides) Object.assign(config.profile, overrides.profile);
+    else if ("outsideAllowlist" in overrides)
+      Object.assign(config.outsideAllowlist, overrides.outsideAllowlist);
     else Object.assign(config, overrides);
-    await expect(run()).rejects.toMatchObject({
+    await expect(run()).resolves.toMatchObject({
       code: 1,
       stdout: "",
-      stderr: `PREFLIGHT_FAILED:${code}\n`,
+      stderr: `PREFLIGHT_FAILED:${code}`,
     });
     await expect(lstat(out)).rejects.toMatchObject({ code: "ENOENT" });
   });
@@ -961,7 +1058,7 @@ describe("OpenHands qualification CLI", () => {
   test("rejects a symlink at the output location", async () => {
     const { config, out, run } = await cliFixture();
     await symlink(config.docker.runnerClone, out);
-    await expect(run()).rejects.toMatchObject({ code: 1, stderr: "PREFLIGHT_FAILED:OUTPUT_DIR\n" });
+    await expect(run()).resolves.toMatchObject({ code: 1, stderr: "PREFLIGHT_FAILED:OUTPUT_DIR" });
     expect(await readdir(config.docker.runnerClone)).toEqual([]);
   });
 
@@ -978,14 +1075,14 @@ describe("OpenHands qualification CLI", () => {
     await symlink(workRoot, out);
     for (const path of [...paths, out]) {
       const nested = join(path, "output");
-      await expect(run(nested)).rejects.toMatchObject({
+      await expect(run(nested)).resolves.toMatchObject({
         code: 1,
-        stderr: "PREFLIGHT_FAILED:PATHS\n",
+        stderr: "PREFLIGHT_FAILED:PATHS",
       });
       await expect(lstat(nested)).rejects.toMatchObject({ code: "ENOENT" });
     }
-    await expect(run(runnerClone)).rejects.toMatchObject({ code: 1, stdout: "" });
-    await expect(run(join(workRoot, ".."))).rejects.toMatchObject({ code: 1, stdout: "" });
+    await expect(run(runnerClone)).resolves.toMatchObject({ code: 1, stdout: "" });
+    await expect(run(join(workRoot, ".."))).resolves.toMatchObject({ code: 1, stdout: "" });
     expect(await readdir(runnerClone)).toEqual([]);
   });
 
@@ -997,25 +1094,65 @@ describe("OpenHands qualification CLI", () => {
       if (kind === "symlink") await symlink(config.docker.secretsDir, path);
       if (kind === "subdirectory") await mkdir(path);
       if (kind === "dotfile") await writeFile(path, "probe");
-      await expect(run()).rejects.toMatchObject({
+      await expect(run()).resolves.toMatchObject({
         code: 1,
         stdout: "",
-        stderr: "PREFLIGHT_FAILED:FIXTURE_INPUTS\n",
+        stderr: "PREFLIGHT_FAILED:FIXTURE_INPUTS",
       });
       await expect(lstat(out)).rejects.toMatchObject({ code: "ENOENT" });
     },
   );
 
-  test.skipIf(process.platform === "linux" && /wsl2/i.test(release()))(
-    "reports a fixed platform failure before creating output on a non-WSL2 host",
-    async () => {
-      const { out, run } = await cliFixture();
-      await expect(run()).rejects.toMatchObject({
-        code: 1,
-        stdout: "",
-        stderr: "PREFLIGHT_FAILED:HOST_PLATFORM\n",
-      });
-      await expect(lstat(out)).rejects.toMatchObject({ code: "ENOENT" });
-    },
-  );
+  test.each([
+    ["non-WSL2 host", { isWsl2Host: false }, "HOST_PLATFORM"],
+    ["mismatched HEAD", { head: fixtureSha }, "CANDIDATE_CHECKOUT"],
+    ["dirty tracked tree", { dirty: " M CONTEXT.md" }, "CANDIDATE_CHECKOUT"],
+    ["non-empty Entrypoint", { entrypoint: ["/bin/sh"] }, "DOCKER_PREFLIGHT"],
+    ["declared Volumes", { volumes: { "/data": {} } }, "DOCKER_PREFLIGHT"],
+    ["wrong version label", { version: "0.0.0" }, "DOCKER_PREFLIGHT"],
+    ["remote DOCKER_HOST", {}, "DOCKER_PREFLIGHT"],
+    ["lint rejecting valid Markdown", { validLintCode: 1 }, "CONTENT_VALIDATOR"],
+    ["lint accepting invalid Markdown", { invalidLintCode: 0 }, "CONTENT_VALIDATOR"],
+  ] as const)("refuses %s before creating output", async (name, overrides, code) => {
+    const { out, run, runDryRun } = await cliFixture(overrides);
+    if (name === "remote DOCKER_HOST") vi.stubEnv("DOCKER_HOST", "tcp://remote.example:2376");
+    await expect(run()).resolves.toEqual({
+      code: 1,
+      stdout: "",
+      stderr: `PREFLIGHT_FAILED:${code}`,
+    });
+    expect(runDryRun).not.toHaveBeenCalled();
+    await expect(lstat(out)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  test("refuses output inside the candidate checkout", async () => {
+    const { repoRoot, run } = await cliFixture();
+    const out = join(repoRoot, "qualification");
+    await expect(run(out)).resolves.toEqual({
+      code: 1,
+      stdout: "",
+      stderr: "PREFLIGHT_FAILED:PATHS",
+    });
+    await expect(lstat(out)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  test("writes a private CI double receipt and diff without disclosing canaries", async () => {
+    const { out, run } = await cliFixture();
+    const { code, stdout, stderr } = await run();
+    expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+    const receipt = join(out, "receipt.json");
+    const diff = join(out, "diff", expectedEdit.path);
+    for (const [path, mode] of [
+      [out, 0o700],
+      [receipt, 0o600],
+      [diff, 0o600],
+    ] as const)
+      expect((await lstat(path)).mode & 0o777).toBe(mode);
+    const body = await readFile(receipt, "utf8");
+    expect(JSON.parse(body)).toMatchObject({ verdict: "passed", mode: "ci-double" });
+    expect(JSON.parse(stdout)).toMatchObject({ verdict: "passed" });
+    expect(await readFile(diff, "utf8")).toBe(expectedEdit.contents);
+    for (const canary of [credential, accountId, transcriptCanary])
+      for (const output of [body, stdout, stderr]) expect(output).not.toContain(canary);
+  });
 });
