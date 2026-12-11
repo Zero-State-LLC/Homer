@@ -107,6 +107,28 @@ Each harness is launched in ACP mode at a pinned version. Nothing updates itself
 | `grok-build` (later) | `grok agent stdio --no-auto-update` | `xai` |
 | `openclaw` (later) | `openclaw acp` | Per its config |
 
+#### Proposed amendment: OpenHands
+
+Status: Proposed amendment — awaiting Danny's explicit acceptance and WSL2 Docker qualification receipt.
+
+| Id | Launch | Proposed model providers |
+| --- | --- | --- |
+| `openhands` | `openhands acp` | `anthropic`, `openai`, `cloudflare` |
+
+`local` is reserved for a future GPU host with a compatible host adapter.
+[`HARNESS_PROVIDERS`](../../packages/curator-runner/src/index.ts) has no
+`openhands` entry at this revision, and the current `curator-host-docker`
+adapter rejects `local`, including on GPU hosts. WSL2 qualification covers one
+selected cloud model provider and model per Curator Profile.
+
+The pinned, version-labeled image must speak ACP protocol version 1 over stdio
+and run within the [Docker host adapter](#docker-host-adapter) boundary. The
+dry run sets the adapter's `fetch` option to `false` against a local
+fixture-only clone, so `exportTree()` never fetches the live `origin/main`. Use
+the [OpenHands qualification runbook](../../docs/deployment/openhands-qualification.md)
+for the local-only dry run and receipt. Only a passing receipt for that Curator
+Profile and Danny's explicit acceptance make it eligible for a switch.
+
 ### Model provider catalog
 
 | Id | Endpoint | Egress | Credential on the host |
