@@ -43,12 +43,17 @@ export const PROVIDERS: Readonly<Record<ProviderId, ProviderSpec>> = {
   xai: { id: "xai", egressHosts: ["api.x.ai"], credential: "XAI_API_KEY", local: false },
 };
 
+export type HarnessId = "claude-code" | "codex" | "hermes" | "grok-build" | "openhands";
+
 /** Which providers each harness can use, from the spec's harness catalog. */
-export const HARNESS_PROVIDERS: Readonly<Record<string, readonly ProviderId[]>> = {
+export const HARNESS_PROVIDERS: Readonly<
+  Record<string, readonly ProviderId[]> & Record<HarnessId, readonly ProviderId[]>
+> = {
   "claude-code": ["anthropic"],
   codex: ["openai", "local", "cloudflare"],
   hermes: ["local", "cloudflare", "openai", "anthropic"],
   "grok-build": ["xai"],
+  openhands: ["anthropic", "openai", "cloudflare"],
 };
 
 export interface CuratorProfile {
@@ -423,6 +428,28 @@ function reportJson(report: string): unknown {
   }
 }
 
+function flagReportEntries(report: string | null): readonly unknown[] {
+  const parsed = report !== null && report.length <= MAX_REPORT_CHARS ? reportJson(report) : null;
+  return isRecord(parsed) && Array.isArray(parsed.flags) ? parsed.flags : [];
+}
+
+function hasCompleteFlagReport(report: string | null, flags: readonly GatheredFlag[]): boolean {
+  const remaining = new Set(flags.map(({ link }) => link));
+  const entries = flagReportEntries(report);
+  return (
+    remaining.size === flags.length &&
+    entries.length === flags.length &&
+    entries.every(
+      (entry) =>
+        isRecord(entry) &&
+        typeof entry.flag === "string" &&
+        typeof entry.result === "string" &&
+        FLAG_RESULTS.has(entry.result) &&
+        remaining.delete(entry.flag),
+    )
+  );
+}
+
 /**
  * Reads the agent's flag report, which is untrusted. Returns one result per gathered flag, in
  * gathered order. A flag the report omits, names twice, or gives an unknown result counts as
@@ -435,10 +462,7 @@ export function readFlagReport(
   changed: boolean,
 ): FlagReport[] {
   const claimed = new Map<string, string | null>();
-  const parsed = report !== null && report.length <= MAX_REPORT_CHARS ? reportJson(report) : null;
-  const entries =
-    isRecord(parsed) && Array.isArray(parsed.flags) ? (parsed.flags as unknown[]) : [];
-  for (const entry of entries) {
+  for (const entry of flagReportEntries(report)) {
     if (!isRecord(entry) || typeof entry.flag !== "string") continue;
     const result = typeof entry.result === "string" ? entry.result : "";
     // A second entry for the same flag makes both untrustworthy.
@@ -674,11 +698,25 @@ export interface RunReceipt {
 }
 
 export interface RunDependencies {
+  readonly mode?: never;
   readonly host: HostAdapter;
   readonly inputs: InputSource;
   readonly validator: ContentValidator;
   readonly publisher: Publisher;
   readonly harnessProviders?: Readonly<Record<string, readonly ProviderId[]>>;
+}
+
+export interface DryRunDependencies extends Omit<RunDependencies, "mode" | "publisher"> {
+  readonly mode: "dry-run";
+  readonly publisher?: never;
+}
+
+export interface ValidatedRun extends Omit<RunReceipt, "outcome"> {
+  readonly outcome: "validated";
+  readonly files: readonly AcceptedFile[];
+  readonly linesChanged: number;
+  readonly flagReport: readonly FlagReport[];
+  readonly completeFlagReport: boolean;
 }
 
 /** Fixed receipt subject for the `curator.run_completed` Activity Event. */
@@ -702,7 +740,15 @@ function failedReceipt(
  * One curator run. Errors from adapters become failure codes; their messages never reach the
  * receipt. The folder is always cleaned up once it exists.
  */
-export async function runCurator(deps: RunDependencies, request: RunRequest): Promise<RunReceipt> {
+export function runCurator(
+  deps: DryRunDependencies,
+  request: RunRequest,
+): Promise<RunReceipt | ValidatedRun>;
+export function runCurator(deps: RunDependencies, request: RunRequest): Promise<RunReceipt>;
+export async function runCurator(
+  deps: RunDependencies | DryRunDependencies,
+  request: RunRequest,
+): Promise<RunReceipt | ValidatedRun> {
   const { profile } = request;
   const base: ReceiptBase = {
     runId: request.runId,
@@ -758,7 +804,7 @@ export async function runCurator(deps: RunDependencies, request: RunRequest): Pr
     return failedReceipt(base, "host_failed");
   }
 
-  let receipt: RunReceipt;
+  let receipt: RunReceipt | ValidatedRun;
   try {
     receipt = await finishRun(deps, profile, branch, inputs, workspace, base);
   } catch {
@@ -780,13 +826,13 @@ const REFUSAL_FOR_CHECK: Readonly<Record<ContentCheck, RefusalReason>> = {
 };
 
 async function finishRun(
-  deps: RunDependencies,
+  deps: RunDependencies | DryRunDependencies,
   profile: CuratorProfile,
   branch: string,
   inputs: InputsHandle,
   workspace: WorkspaceHandle,
   base: ReceiptBase,
-): Promise<RunReceipt> {
+): Promise<RunReceipt | ValidatedRun> {
   const roots: PolicyRoots = { workspace: workspace.root, inputs: workspace.inputsRoot };
 
   let session: SessionResult;
@@ -850,6 +896,19 @@ async function finishRun(
   }
 
   const addressedEventKeys = addressed.map((report) => report.eventKey);
+  if (deps.mode === "dry-run") {
+    return {
+      ...base,
+      session: outcome,
+      addressed: addressedEventKeys,
+      needsHuman,
+      outcome: "validated",
+      files,
+      linesChanged: check.linesChanged,
+      flagReport: reports,
+      completeFlagReport: hasCompleteFlagReport(session.report, inputs.flags),
+    };
+  }
   try {
     const pullRequest = await publishOrReconcile(deps.publisher, {
       branch,

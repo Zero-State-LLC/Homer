@@ -7,6 +7,8 @@ export {
   curatorPrompt,
   providerBaseUrl,
   type DockerHostConfig,
+  type DockerSessionTarget,
+  type ExportedWorkspace,
   type HarnessImage,
 } from "./adapter.js";
 export {
@@ -28,3 +30,10 @@ export {
 } from "./processes.js";
 export { PROBE_SCRIPT, PROXY_PORT, PROXY_SCRIPT } from "./proxy.js";
 export { holdsSecret, lineDistance, listTreeChanges, readAcceptedFile } from "./tree.js";
+export {
+  runOpenHandsQualificationDryRun,
+  type OpenHandsHostEvidence,
+  type OpenHandsQualificationOptions,
+  type OpenHandsQualificationReceipt,
+  type OpenHandsQualificationResult,
+} from "./openhands-dry-run.js";

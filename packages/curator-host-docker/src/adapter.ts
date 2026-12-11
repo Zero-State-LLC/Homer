@@ -26,10 +26,22 @@ export const RUN_LABEL = "homer.curator.run";
 export const WORKSPACE_PATH = "/workspace";
 export const INPUTS_PATH = "/inputs";
 
+export const OPENHANDS_COMMAND = ["openhands", "acp"] as const;
+
+export interface ExportedWorkspace extends WorkspaceHandle {
+  readonly exportedCommitSha: string;
+}
+
+export interface DockerSessionTarget {
+  readonly container: string;
+  readonly network: string;
+  readonly proxy: string;
+}
+
 export interface HarnessImage {
   /** Pinned by digest: `name@sha256:<64 hex>`. */
   readonly image: string;
-  /** The command that speaks ACP on standard input and output. */
+  /** ACP command for the image. OpenHands always uses `openhands acp`. */
   readonly command: readonly string[];
 }
 
@@ -68,6 +80,8 @@ export interface DockerHostConfig {
   readonly cpus?: string;
   /** Fetch `origin/main` before each export. Default true. */
   readonly fetch?: boolean;
+  /** Require this exact commit at origin/main. Only supported with fetch disabled. */
+  readonly expectedCommitSha?: string;
   readonly gpu?: HostDescription["gpu"];
   readonly clientVersion?: string;
 }
@@ -82,6 +96,7 @@ interface Run {
 }
 
 const DIGEST = /^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$/;
+const COMMIT_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const CREDENTIAL = /^[A-Z][A-Z0-9_]*$/;
 const OP_REFERENCE = /^op:\/\/[^\r\n\0]+$/;
 const ACCOUNT_ID = /^[0-9a-f]{32}$/;
@@ -151,9 +166,19 @@ export class DockerHostAdapter implements HostAdapter {
   private readonly config: DockerHostConfig;
   private readonly processes: Processes;
 
-  constructor(config: DockerHostConfig, processes: Processes = nodeProcesses) {
+  constructor(
+    config: DockerHostConfig,
+    processes: Processes = nodeProcesses,
+    private readonly onSessionStart?: (target: DockerSessionTarget) => void,
+  ) {
     this.config = config;
     this.processes = processes;
+    if (
+      config.expectedCommitSha !== undefined &&
+      (config.fetch !== false || !COMMIT_SHA.test(config.expectedCommitSha))
+    ) {
+      throw new TypeError("expectedCommitSha requires a full Git SHA and fetch: false.");
+    }
     requireLinuxPath("runnerClone", config.runnerClone);
     requireLinuxPath("workRoot", config.workRoot);
     if (config.secretsDir !== undefined) requireLinuxPath("secretsDir", config.secretsDir);
@@ -194,13 +219,13 @@ export class DockerHostAdapter implements HostAdapter {
   }
 
   private async git(args: readonly string[]): Promise<string> {
-    const result = await this.processes.run("git", [
-      "-C",
-      this.config.runnerClone,
-      "-c",
-      "core.hooksPath=/dev/null",
-      ...args,
-    ]);
+    const result = await this.processes.run(
+      "git",
+      ["-C", this.config.runnerClone, "-c", "core.hooksPath=/dev/null", ...args],
+      this.config.fetch === false
+        ? { env: { GIT_ALLOW_PROTOCOL: "", GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" } }
+        : undefined,
+    );
     if (result.code !== 0) throw new Error(`git ${args[0] ?? ""} failed`);
     return result.stdout.trim();
   }
@@ -261,14 +286,22 @@ export class DockerHostAdapter implements HostAdapter {
     };
   }
 
-  async exportTree(): Promise<WorkspaceHandle> {
+  async resolveExportCommit(): Promise<string> {
+    const sha = await this.git(["rev-parse", "--verify", "origin/main^{commit}"]);
+    if (!COMMIT_SHA.test(sha)) throw new Error("bad commit");
+    if (this.config.expectedCommitSha !== undefined && sha !== this.config.expectedCommitSha) {
+      throw new Error("fixture commit does not match expectedCommitSha");
+    }
+    return sha;
+  }
+
+  async exportTree(): Promise<ExportedWorkspace> {
     const dir = await mkdtemp(join(this.config.workRoot, "run-"));
     try {
       if (this.config.fetch ?? true) {
         await this.git(["fetch", "--quiet", "--no-tags", "origin", "main"]);
       }
-      const sha = await this.git(["rev-parse", "--verify", "origin/main^{commit}"]);
-      if (!/^[0-9a-f]{40,64}$/.test(sha)) throw new Error("bad commit");
+      const sha = await this.resolveExportCommit();
       const archive = join(dir, "main.tar");
       await this.git(["archive", "--format=tar", "-o", archive, sha]);
       const base = join(dir, "base");
@@ -288,7 +321,7 @@ export class DockerHostAdapter implements HostAdapter {
       await rm(archive);
       const id = randomBytes(6).toString("hex");
       this.runs.set(id, { dir, base, work, name: `homer-curator-${id}`, secrets: [] });
-      return { id, root: WORKSPACE_PATH, inputsRoot: INPUTS_PATH };
+      return { id, root: WORKSPACE_PATH, inputsRoot: INPUTS_PATH, exportedCommitSha: sha };
     } catch (error) {
       await makeRemovable(dir);
       await rm(dir, { recursive: true, force: true });
@@ -484,7 +517,7 @@ export class DockerHostAdapter implements HostAdapter {
       "--workdir",
       WORKSPACE_PATH,
       harness.image,
-      ...harness.command,
+      ...(spec.profile.harness === "openhands" ? OPENHANDS_COMMAND : harness.command),
     ];
     const child = this.processes.start("docker", args, { env: secrets });
     let closeListener: () => void = () => undefined;
@@ -496,13 +529,23 @@ export class DockerHostAdapter implements HostAdapter {
         void child.exited.then(() => listener());
       },
     };
-    const result = await runAcpTurn(transport, {
-      cwd: WORKSPACE_PATH,
-      prompt: curatorPrompt(spec),
-      decide: spec.decide,
-      timeoutMs: spec.maxDurationMs,
-      clientVersion: this.config.clientVersion ?? "0.0.0",
-    }).catch((): SessionResult => ({ outcome: "failed", report: null }));
+    let result: SessionResult;
+    try {
+      this.onSessionStart?.({
+        container: agent,
+        network: `${run.name}-net`,
+        proxy: `${run.name}-proxy`,
+      });
+      result = await runAcpTurn(transport, {
+        cwd: WORKSPACE_PATH,
+        prompt: curatorPrompt(spec),
+        decide: spec.decide,
+        timeoutMs: spec.maxDurationMs,
+        clientVersion: this.config.clientVersion ?? "0.0.0",
+      });
+    } catch {
+      result = { outcome: "failed", report: null };
+    }
     // The core checks the folder next, so the agent must be gone first.
     child.endInput();
     await this.docker(["rm", "-f", agent]).catch(() => null);
@@ -537,11 +580,22 @@ export class DockerHostAdapter implements HostAdapter {
       "--filter",
       `label=${RUN_LABEL}=${run.name}`,
     ]);
-    const network = await this.docker(["network", "inspect", `${run.name}-net`]);
+    const network = await this.docker([
+      "network",
+      "ls",
+      "-q",
+      "--filter",
+      `label=${RUN_LABEL}=${run.name}`,
+    ]);
     await makeRemovable(run.dir);
     await rm(run.dir, { recursive: true, force: true });
     this.runs.delete(workspace.id);
-    if (leftover.code !== 0 || leftover.stdout.trim() !== "" || network.code === 0) {
+    if (
+      leftover.code !== 0 ||
+      leftover.stdout.trim() !== "" ||
+      network.code !== 0 ||
+      network.stdout.trim() !== ""
+    ) {
       throw new Error("run containers or network left behind");
     }
   }

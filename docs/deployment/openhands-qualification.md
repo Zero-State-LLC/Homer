@@ -7,14 +7,22 @@ Qualification applies to one Curator Profile on Danny's Ubuntu WSL2 Docker host.
 ## Prepare the dry run
 
 Use the [curator host setup](curator-host.md) and keep the checkout, fixture
-snapshot and inputs on the WSL2 Linux filesystem. The current runner has no
-`openhands` registration or Qualification command. Use a reviewed candidate
-implementation with a local dry-run entry point that runs the real Docker Host
-Adapter and Curator validation, captures the accepted result before cleanup,
-and stops before any Publisher call. Keep the Publisher and its credentials
-separate. Use fixture inputs and keep the diff and receipt on the host. Disable
-pushing, pull request creation, Event Ledger writes, scheduling and profile
-switching. Only the selected Model Provider may receive fixture data.
+snapshot and inputs on the WSL2 Linux filesystem. Call
+`runOpenHandsQualificationDryRun` from `@zs-home/curator-host-docker` in a
+trusted local script with `mode: "wsl2-host"`. Supply the pinned image and
+Curator Profile, the candidate and fixture SHAs, the positive fixture with its
+expected file edit and Event Key, the outside-allowlist fixture, and the host
+content validator. The entry point runs the Docker Host Adapter and Curator
+validation, captures the accepted result before cleanup, and stops before
+publication. Save the returned file replacements and redacted receipt locally.
+Only the selected Model Provider may receive fixture data.
+
+Supply a local `observe(target, signal)` callback for the live positive run.
+Use its container, network and proxy names to verify effective container
+settings (check 1), Model Provider egress (check 3), and mount and write
+boundaries (the live portion of check 4). Start observation when called, then
+return one boolean per observation. The entry point fails checks with missing
+or failed observations. Do not log the container environment.
 
 Choose one tool-capable model from `anthropic`, `openai` or `cloudflare`. The
 candidate image must pass the selected provider, model, optional base URL and
