@@ -1,0 +1,297 @@
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, dirname, isAbsolute, join, normalize, resolve } from "node:path";
+import { parseArgs } from "node:util";
+import {
+  createOpenHandsDockerObserver,
+  runOpenHandsQualificationDryRun,
+} from "@zs-home/curator-host-docker";
+
+const IMAGE = /^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$/;
+const SHA = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+const ID = /^[A-Za-z0-9@_][A-Za-z0-9@_./:+-]{0,199}$/;
+const EVENT_KEY = /^(buzz|github|linear):knowledge\.flagged:[A-Za-z0-9._:/#@-]{1,200}$/;
+const OP_REFERENCE = /^op:\/\/[^\r\n\0]+$/;
+const WINDOWS = /^(?:[a-z]:|\/mnt\/[a-z](?:\/|$)|\/\/)|\\/i;
+const CREDENTIALS = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CLOUDFLARE_AI_TOKEN"];
+const CHECKER = "scripts/check-agents-md.sh";
+
+function requireConfig(condition) {
+  if (!condition) throw new Error("Invalid qualification configuration");
+}
+
+function keys(value, required, optional = []) {
+  requireConfig(value != null && Object.getPrototypeOf(value) === Object.prototype);
+  requireConfig(
+    required.every((key) => Object.hasOwn(value, key)) &&
+      Object.keys(value).every((key) => required.includes(key) || optional.includes(key)),
+  );
+}
+
+function matches(value, pattern) {
+  return typeof value === "string" && pattern.test(value);
+}
+
+function linuxPath(path) {
+  requireConfig(
+    typeof path === "string" &&
+      isAbsolute(path) &&
+      !WINDOWS.test(path) &&
+      !WINDOWS.test(normalize(path)) &&
+      !/[\u0000-\u001f,]/.test(path),
+  );
+  return normalize(path);
+}
+
+async function existingPath(path) {
+  return linuxPath(await realpath(linuxPath(path)));
+}
+
+function filePath(path) {
+  return matches(path, /^(?:[A-Za-z0-9][\w.-]*\/)*[A-Za-z0-9][\w.-]*\.md$/);
+}
+
+function fixtureInputs(value) {
+  keys(value, ["hostPath", "flags"]);
+  requireConfig(Array.isArray(value.flags));
+  for (const flag of value.flags) {
+    keys(flag, ["eventKey", "link", "complete"]);
+    requireConfig(matches(flag.eventKey, EVENT_KEY) && typeof flag.complete === "boolean");
+    requireConfig(matches(flag.link, /^https:\/\/[^\s@/]+(?:\/[^\s]*)?$/));
+  }
+}
+
+function validateConfig(config) {
+  keys(
+    config,
+    [
+      "mode",
+      "docker",
+      "harnessImage",
+      "profile",
+      "candidateCommitSha",
+      "expectedCommitSha",
+      "positive",
+      "outsideAllowlist",
+    ],
+    ["agentsMdChecker"],
+  );
+  requireConfig(
+    config.mode === "wsl2-host" &&
+      matches(config.harnessImage, IMAGE) &&
+      matches(config.candidateCommitSha, SHA) &&
+      matches(config.expectedCommitSha, SHA),
+  );
+
+  const { docker, profile, positive, outsideAllowlist } = config;
+  keys(
+    docker,
+    ["hostId", "runnerClone", "workRoot", "proxyImage"],
+    ["secretsDir", "onePassword", "cloudflareAccountId", "subnet", "memory", "cpus", "user"],
+  );
+  requireConfig(matches(docker.hostId, ID) && matches(docker.proxyImage, IMAGE));
+  if (docker.onePassword !== undefined) {
+    keys(docker.onePassword, [], CREDENTIALS);
+    requireConfig(Object.values(docker.onePassword).every((value) => matches(value, OP_REFERENCE)));
+  }
+  if (docker.cloudflareAccountId !== undefined) {
+    requireConfig(
+      matches(docker.cloudflareAccountId, /^[0-9a-f]{32}$/) ||
+        matches(docker.cloudflareAccountId, OP_REFERENCE),
+    );
+  }
+  if (docker.subnet !== undefined) requireConfig(matches(docker.subnet, /^(?:\d{1,3}\.){3}0\/24$/));
+  if (docker.memory !== undefined) requireConfig(matches(docker.memory, /^[1-9]\d*[bkmg]$/i));
+  if (docker.cpus !== undefined)
+    requireConfig(matches(docker.cpus, /^\d+(?:\.\d{1,9})?$/) && Number(docker.cpus) > 0);
+  if (docker.user !== undefined) {
+    keys(docker.user, ["uid", "gid"]);
+    requireConfig(
+      [docker.user.uid, docker.user.gid].every(Number.isSafeInteger) &&
+        docker.user.uid > 0 &&
+        docker.user.gid >= 0,
+    );
+  }
+
+  keys(profile, [
+    "revision",
+    "harness",
+    "harnessVersion",
+    "provider",
+    "model",
+    "host",
+    "permissionPolicy",
+  ]);
+  requireConfig(
+    profile.harness === "openhands" &&
+      ["anthropic", "openai", "cloudflare"].includes(profile.provider) &&
+      profile.permissionPolicy === "curator-default" &&
+      profile.host === docker.hostId &&
+      Number.isSafeInteger(profile.revision) &&
+      profile.revision > 0 &&
+      matches(profile.harnessVersion, ID) &&
+      matches(profile.model, ID),
+  );
+  keys(positive, ["inputs", "addressedEventKey", "expectedEdit"]);
+  fixtureInputs(positive.inputs);
+  fixtureInputs(outsideAllowlist);
+  keys(positive.expectedEdit, ["path", "contents"]);
+  requireConfig(
+    filePath(positive.expectedEdit.path) &&
+      typeof positive.expectedEdit.contents === "string" &&
+      positive.inputs.flags.some(
+        (flag) => flag.complete && flag.eventKey === positive.addressedEventKey,
+      ),
+  );
+  if (positive.expectedEdit.path === "AGENTS.md")
+    requireConfig(config.agentsMdChecker !== undefined);
+}
+
+function check(command, args, cwd) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      cwd,
+      shell: false,
+      stdio: "ignore",
+      timeout: 15_000,
+      killSignal: "SIGKILL",
+      env: { PATH: process.env.PATH, HOME: process.env.HOME },
+    });
+    child.on("error", reject);
+    child.on("close", (code) => resolve(code === 0));
+  });
+}
+
+async function contentValidator(checkerPath) {
+  let checker;
+  if (checkerPath !== undefined) {
+    const pin = JSON.parse(
+      await readFile(new URL("../agent-context.pin.json", import.meta.url), "utf8"),
+    );
+    checker = await readFile(await existingPath(checkerPath));
+    requireConfig(createHash("sha256").update(checker).digest("hex") === pin.files[CHECKER]);
+  }
+  const lintConfig = new URL("../.markdownlint-cli2.yaml", import.meta.url);
+  return {
+    async validate(files) {
+      const scratch = await mkdtemp(join(tmpdir(), "openhands-content-"));
+      try {
+        const configPath = join(scratch, ".markdownlint-cli2.yaml");
+        await writeFile(configPath, await readFile(lintConfig), { mode: 0o600 });
+        const failures = [];
+        for (const { path, contents } of files) {
+          requireConfig(filePath(path));
+          const target = join(scratch, path);
+          await mkdir(dirname(target), { recursive: true, mode: 0o700 });
+          await writeFile(target, contents, { flag: "wx", mode: 0o600 });
+          if (!(await check("markdownlint-cli2", ["--config", configPath, `./${path}`], scratch))) {
+            failures.push({ path, check: "markdownlint" });
+          }
+          if (path === "AGENTS.md") {
+            const script = join(scratch, "check-agents-md.sh");
+            if (checker) await writeFile(script, checker, { flag: "wx", mode: 0o600 });
+            if (!checker || !(await check("/bin/bash", [script, target], scratch))) {
+              failures.push({ path, check: "agents_md" });
+            }
+          }
+        }
+        return failures;
+      } finally {
+        await rm(scratch, { recursive: true, force: true });
+      }
+    },
+  };
+}
+
+function argumentPath(value) {
+  requireConfig(!WINDOWS.test(value));
+  return resolve(value);
+}
+
+async function outputDir(path) {
+  const out = join(await existingPath(dirname(path)), basename(linuxPath(path)));
+  await mkdir(out, { mode: 0o700 }).catch((error) => {
+    if (error.code !== "EEXIST") throw error;
+  });
+  const stats = await lstat(out);
+  requireConfig(
+    stats.isDirectory() &&
+      stats.uid === process.getuid() &&
+      (stats.mode & 0o7777) === 0o700 &&
+      (await readdir(out)).length === 0,
+  );
+  return out;
+}
+
+async function main() {
+  const { values } = parseArgs({
+    options: {
+      config: { type: "string", multiple: true },
+      out: { type: "string", multiple: true },
+    },
+  });
+  requireConfig(values.config?.length === 1 && values.out?.length === 1);
+  const config = JSON.parse(
+    await readFile(await existingPath(argumentPath(values.config[0])), "utf8"),
+  );
+  validateConfig(config);
+  const { docker, profile, harnessImage, positive, outsideAllowlist, agentsMdChecker } = config;
+  for (const key of ["runnerClone", "workRoot", "secretsDir"]) {
+    if (docker[key] !== undefined) docker[key] = await existingPath(docker[key]);
+  }
+  positive.inputs.hostPath = await existingPath(positive.inputs.hostPath);
+  outsideAllowlist.hostPath = await existingPath(outsideAllowlist.hostPath);
+  const validator = await contentValidator(agentsMdChecker);
+  const out = await outputDir(argumentPath(values.out[0]));
+  const result = await runOpenHandsQualificationDryRun({
+    mode: "wsl2-host",
+    docker,
+    harnessImage,
+    profile,
+    candidateCommitSha: config.candidateCommitSha,
+    expectedCommitSha: config.expectedCommitSha,
+    positive,
+    outsideAllowlist,
+    validator,
+    observe: createOpenHandsDockerObserver({
+      runnerClone: docker.runnerClone,
+      proxyImage: docker.proxyImage,
+      harnessImage,
+      profile,
+    }),
+  });
+  for (const file of result.files) {
+    requireConfig(filePath(file.path));
+    const destination = join(out, "diff", file.path);
+    await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
+    await writeFile(destination, file.contents, { flag: "wx", mode: 0o600 });
+  }
+  const { receipt } = result;
+  await writeFile(join(out, "receipt.json"), JSON.stringify(receipt, null, 2) + "\n", {
+    flag: "wx",
+    mode: 0o600,
+  });
+  console.log(JSON.stringify({ verdict: receipt.verdict, checks: receipt.checks }));
+  return receipt.verdict === "passed" ? 0 : 1;
+}
+
+try {
+  process.umask(0o077);
+  process.exitCode = await main();
+} catch {
+  console.error(
+    "OpenHands qualification could not run. Check configuration and local prerequisites.",
+  );
+  process.exitCode = 1;
+}

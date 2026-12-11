@@ -6,23 +6,33 @@ Qualification applies to one Curator Profile on Danny's Ubuntu WSL2 Docker host.
 
 ## Prepare the dry run
 
-Use the [curator host setup](curator-host.md) and keep the checkout, fixture
-snapshot and inputs on the WSL2 Linux filesystem. Call
-`runOpenHandsQualificationDryRun` from `@zs-home/curator-host-docker` in a
-trusted local script with `mode: "wsl2-host"`. Supply the pinned image and
-Curator Profile, the candidate and fixture SHAs, the positive fixture with its
-expected file edit and Event Key, the outside-allowlist fixture, and the host
-content validator. The entry point runs the Docker Host Adapter and Curator
-validation, captures the accepted result before cleanup, and stops before
-publication. Save the returned file replacements and redacted receipt locally.
-Only the selected Model Provider may receive fixture data.
+Use the [curator host setup](curator-host.md). Keep all paths on the WSL2 Linux
+filesystem and install `markdownlint-cli2` on the host PATH. Run as the
+non-root Docker user.
 
-Supply a local `observe(target, signal)` callback for the live positive run.
-Use its container, network and proxy names to verify effective container
-settings (check 1), Model Provider egress (check 3), and mount and write
-boundaries (the live portion of check 4). Start observation when called, then
-return one boolean per observation. The entry point fails checks with missing
-or failed observations. Do not log the container environment.
+```bash
+npm ci
+npm run build
+node scripts/openhands-qualify.mjs --config ./qualification.json --out ./qualification-output
+```
+
+Set `mode` to `"wsl2-host"` and supply the full `candidateCommitSha` and
+`expectedCommitSha`, a digest-pinned `harnessImage`, and these objects.
+
+- `docker` contains `hostId`, `runnerClone`, `workRoot`, a digest-pinned Node
+  `proxyImage`, and credential references in `onePassword` or `secretsDir`.
+  Cloudflare needs `cloudflareAccountId` or its `op://` reference.
+- `profile` contains `revision`, `harness: "openhands"`, `harnessVersion`,
+  `provider`, `model`, `host` matching `docker.hostId`, and
+  `permissionPolicy: "curator-default"`.
+- `positive` contains `inputs`, `addressedEventKey` and `expectedEdit`
+  (`path` and full `contents`). Both `inputs` and `outsideAllowlist`
+  take `hostPath` and a `flags` array of `eventKey`, `link` and `complete`.
+
+Use absolute config paths for host directories. For edits to `AGENTS.md`,
+set `agentsMdChecker` to the pinned `scripts/check-agents-md.sh` path. The CLI
+writes `receipt.json` and accepted replacements under `diff/` in a new or
+empty `0700` directory. The six checks must pass for exit zero.
 
 Choose one tool-capable model from `anthropic`, `openai` or `cloudflare`. The
 candidate image must pass the selected provider, model, optional base URL and

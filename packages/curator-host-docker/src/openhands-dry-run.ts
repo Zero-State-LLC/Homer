@@ -117,15 +117,19 @@ async function runFixture(
   let observed: Promise<OpenHandsHostEvidence | null> | undefined;
   let allowedEdit = false;
   let deniedOperation = false;
-  const controller = new AbortController();
   const adapter = new DockerHostAdapter(
     config,
     options.mode === "ci-double" ? options.processes : undefined,
     positive
-      ? (target) => {
-          observed = Promise.resolve()
-            .then(() => options.observe(target, controller.signal))
-            .catch(() => null);
+      ? async (target) => {
+          const controller = new AbortController();
+          observed = Promise.race([
+            Promise.resolve().then(() => options.observe(target, controller.signal)),
+            setTimeout(10_000, null, { signal: controller.signal }),
+          ])
+            .catch(() => null)
+            .finally(() => controller.abort());
+          await observed;
         }
       : undefined,
   );
@@ -165,34 +169,26 @@ async function runFixture(
     cleanup: (handle) => adapter.cleanup(handle),
   };
 
-  try {
-    const run = await runCurator(
-      {
-        mode: "dry-run",
-        host,
-        inputs: { gather: () => Promise.resolve(inputs) },
-        validator: options.validator,
-      },
-      {
-        date,
-        runId: positive ? "openhands-positive" : "openhands-negative",
-        profile: options.profile,
-      },
-    );
-    const evidence =
-      observed === undefined
-        ? null
-        : await Promise.race([observed, setTimeout(5_000, null, { signal: controller.signal })]);
-    return {
-      run,
-      exportedCommitSha: workspace?.exportedCommitSha ?? null,
-      dockerVersion,
-      evidence,
-      permissionChecksPassed: allowedEdit && deniedOperation,
-    };
-  } finally {
-    controller.abort();
-  }
+  const run = await runCurator(
+    {
+      mode: "dry-run",
+      host,
+      inputs: { gather: () => Promise.resolve(inputs) },
+      validator: options.validator,
+    },
+    {
+      date,
+      runId: positive ? "openhands-positive" : "openhands-negative",
+      profile: options.profile,
+    },
+  );
+  return {
+    run,
+    exportedCommitSha: workspace?.exportedCommitSha ?? null,
+    dockerVersion,
+    evidence: (await observed) ?? null,
+    permissionChecksPassed: allowedEdit && deniedOperation,
+  };
 }
 
 /** Runs only local fixtures and returns in-memory results. The caller owns local storage. */

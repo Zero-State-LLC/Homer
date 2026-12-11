@@ -14,6 +14,7 @@ export interface RunOptions {
   /** Extra environment variables for this call only. */
   readonly env?: Readonly<Record<string, string>>;
   readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
 }
 
 /** A long-running child with piped standard input and output. */
@@ -58,6 +59,7 @@ export const nodeProcesses: Processes = {
         env: childEnv(options.env),
         stdio: ["ignore", "pipe", "pipe"],
         shell: false,
+        signal: options.signal,
         ...(options.timeoutMs === undefined ? {} : { timeout: options.timeoutMs }),
       });
       let stdout = "";

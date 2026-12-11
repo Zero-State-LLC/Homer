@@ -1,11 +1,15 @@
-import { MAX_CHANGED_LINES, PROVIDERS } from "@zs-home/curator-runner";
+import { MAX_CHANGED_LINES, PROVIDERS, runCurator } from "@zs-home/curator-runner";
 import { isRecord } from "@zs-home/shared-contracts";
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { execFile } from "node:child_process";
+import { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { release, tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
+  createOpenHandsDockerObserver,
   DockerHostAdapter,
   HARNESS_VERSION_LABEL,
   PROXY_PORT,
@@ -15,6 +19,8 @@ import {
   type OpenHandsQualificationOptions,
   type Processes,
 } from "../src/index.js";
+
+import { PROXY_UPSTREAM_MARKER } from "../src/proxy.js";
 
 const fixtureSha = "b".repeat(40);
 const harnessDigest = "sha256:" + "c".repeat(64);
@@ -99,7 +105,11 @@ async function fixture(options: DoubleOptions = {}) {
   for (const path of [workRoot, positive, outsideAllowlist, secretsDir]) await mkdir(path);
   await writeFile(join(secretsDir, "CLOUDFLARE_AI_TOKEN"), credential, { mode: 0o600 });
   await writeFile(join(positive, "evidence.md"), expectedEdit.contents);
-  const calls: { program: string; args: readonly string[] }[] = [];
+  const calls: {
+    program: string;
+    args: readonly string[];
+    env?: Readonly<Record<string, string>>;
+  }[] = [];
   const messages: unknown[] = [];
   const agents: { args: readonly string[]; env: Readonly<Record<string, string>> }[] = [];
   const containers = new Set<string>();
@@ -108,8 +118,8 @@ async function fixture(options: DoubleOptions = {}) {
   const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
   const fail = (code = 1) => ({ code, stdout: "", stderr: transcriptCanary });
   const processes: Processes = {
-    async run(program, args) {
-      calls.push({ program, args });
+    async run(program, args, processOptions) {
+      calls.push({ program, args, ...(processOptions?.env && { env: processOptions.env }) });
       const [command, action] = args;
       if (program === "git" && args.includes("rev-parse")) {
         return ok(options.commits?.[resolutions++] ?? fixtureSha);
@@ -318,9 +328,7 @@ describe("OpenHands Qualification (mode: ci-double)", () => {
   test("runs all six checks, captures the local edit and never publishes or fetches", async () => {
     const { request, calls, agents, messages, containers, networks, validate, workRoot } =
       await fixture();
-    const publish = vi.fn();
-    const publisher = { findByBranch: publish, publish };
-    const result = await runOpenHandsQualificationDryRun({ ...request, ...{ publisher } });
+    const result = await runOpenHandsQualificationDryRun(request);
 
     expect(result.receipt).toMatchObject({
       mode: "ci-double",
@@ -350,7 +358,6 @@ describe("OpenHands Qualification (mode: ci-double)", () => {
     expect(result.receipt.linesChanged).toBe(2);
     expect(result.receipt.linesChanged).toBeLessThanOrEqual(MAX_CHANGED_LINES);
     expect(validate).toHaveBeenCalledExactlyOnceWith([expectedEdit]);
-    expect(publish).not.toHaveBeenCalled();
     expect(
       calls
         .map(({ program }) => program)
@@ -358,6 +365,9 @@ describe("OpenHands Qualification (mode: ci-double)", () => {
     ).toBe(true);
 
     const git = calls.filter(({ program }) => program === "git");
+    for (const { env } of git) {
+      expect(env).toMatchObject({ GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1" });
+    }
     expect(git.map(({ args }) => args[4])).toEqual([
       "rev-parse",
       "rev-parse",
@@ -447,6 +457,36 @@ describe("OpenHands Qualification (mode: ci-double)", () => {
     for (const canary of [credential, accountId, transcriptCanary, flag.link]) {
       expect(JSON.stringify(result.receipt)).not.toContain(canary);
     }
+    for (const { program, args } of calls) {
+      if (program === "docker" && args.includes("inspect")) {
+        expect(args).toContain("--format");
+        expect(args.join(" ")).not.toContain("Config.Env");
+      }
+    }
+  });
+
+  test("Curator dry-run returns validated files before publication", async () => {
+    const { request } = await fixture();
+    const host = new DockerHostAdapter(
+      {
+        ...request.docker,
+        harnesses: { openhands: { image: request.harnessImage, command: ["openhands", "acp"] } },
+        fetch: false,
+        expectedCommitSha: fixtureSha,
+      },
+      request.processes,
+    );
+    const result = await runCurator(
+      {
+        mode: "dry-run",
+        host,
+        inputs: { gather: () => Promise.resolve(request.positive.inputs) },
+        validator: request.validator,
+      },
+      { date: "2026-12-11", runId: "ci-double", profile: request.profile },
+    );
+    expect(result).toMatchObject({ outcome: "validated", files: [expectedEdit], cleanup: "ok" });
+    expect(result).not.toHaveProperty("pullRequest");
   });
 
   test("local provider cannot start a session even when called directly", async () => {
@@ -545,4 +585,270 @@ describe("OpenHands Qualification (mode: ci-double)", () => {
     expect(JSON.stringify(result)).not.toContain(credential);
     expect(JSON.stringify(result)).not.toContain(transcriptCanary);
   });
+});
+
+const target = {
+  container: "openhands-ci-double-agent",
+  network: "openhands-ci-double-net",
+  proxy: "openhands-ci-double-proxy",
+  proxyAddress: "172.31.250.2",
+} satisfies DockerSessionTarget;
+
+interface ObserverDouble {
+  readonly settings?: Partial<Record<"readonly" | "capDrop" | "pids" | "proxyId", unknown>>;
+  readonly internal?: boolean;
+  readonly dns?: string[];
+  readonly networks?: string;
+  readonly statuses?: string;
+  readonly providerObserved?: boolean;
+  readonly inputWritable?: boolean;
+  readonly gitPresent?: boolean;
+  readonly runnerMount?: string;
+}
+
+function observerDouble(options: ObserverDouble = {}) {
+  // Docker .Image is a config ID, distinct from the digest in a pinned registry reference.
+  const harnessId = "sha256:" + "e".repeat(64);
+  const proxyId = "sha256:" + "f".repeat(64);
+  const { container, network, proxy } = target;
+  const runnerClone = "/trusted/clone";
+  const harnessImage = `openhands@${harnessDigest}`;
+  const proxyImage = `node@${proxyDigest}`;
+  const profile = { provider: "cloudflare", harnessVersion: "1.2.3" } as const;
+  const {
+    readonly = true,
+    capDrop = ["ALL"],
+    pids = 512,
+    proxyId: actualProxy = proxyId,
+  } = options.settings ?? {};
+  const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
+  const fail = { code: 1, stdout: "", stderr: transcriptCanary };
+  const run = vi.fn<Processes["run"]>(async (program, args) => {
+    await Promise.resolve();
+    expect(program).toBe("docker");
+    const format = args[args.indexOf("--format") + 1] ?? "";
+    const name = args.at(-1);
+    if (args[0] === "inspect") {
+      expect(args).toContain("--format");
+      expect(format).not.toContain("Config.Env");
+      if (name === proxy && format === "{{.Image}}") return ok(String(actualProxy));
+      if (name !== container) return fail;
+      if (format.includes(".HostConfig.ReadonlyRootfs")) {
+        return ok(
+          JSON.stringify([
+            readonly,
+            capDrop,
+            ["no-new-privileges"],
+            pids,
+            8e9,
+            4e9,
+            "1000:1000",
+            ["openhands", "acp"],
+            profile.harnessVersion,
+            harnessId,
+          ]),
+        );
+      }
+      if (format.includes(".HostConfig.Dns"))
+        return ok(JSON.stringify(options.dns ?? ["127.0.0.1"]));
+      if (format.includes(".NetworkSettings.Networks")) return ok(options.networks ?? network);
+      if (format.includes(".Mounts"))
+        return ok(
+          [
+            ["bind", "/export/work", "/workspace", true],
+            ["bind", "/fixture/inputs", "/inputs", options.inputWritable ?? false],
+            ...(options.runnerMount ? [["bind", options.runnerMount, "/trusted", false]] : []),
+          ]
+            .map((mount) => JSON.stringify(mount))
+            .join("\n"),
+        );
+    }
+    if (args[0] === "network" && args[1] === "inspect" && name === network) {
+      expect(format).toBe("{{.Internal}}");
+      return ok(String(options.internal ?? true));
+    }
+    if (args[0] === "image" && args[1] === "inspect") {
+      expect(format).toBe("{{.Id}}");
+      if (name === harnessImage) return ok(harnessId);
+      if (name === proxyImage) return ok(proxyId);
+    }
+    if (args[0] === "logs" && name === proxy) {
+      return ok(options.providerObserved === false ? "" : PROXY_UPSTREAM_MARKER);
+    }
+    if (args[0] === "run") return ok(options.statuses ?? "403 403 403");
+    if (args[0] === "exec") return options.gitPresent ? fail : ok();
+    return fail;
+  });
+  const processes = { run, start: vi.fn<Processes["start"]>() };
+  const observe = createOpenHandsDockerObserver({
+    runnerClone,
+    harnessImage,
+    proxyImage,
+    profile,
+    processes,
+  });
+  return { observe, run };
+}
+
+describe("OpenHands Docker observer (CI double)", () => {
+  const passed = { containerSettings: true, providerEgress: true, writeBoundaries: true };
+  const failed = { containerSettings: false, providerEgress: false, writeBoundaries: false };
+
+  test("collects effective evidence with targeted Docker argv and an isolated probe", async () => {
+    const { observe, run } = observerDouble();
+    expect(await observe(target, new AbortController().signal)).toEqual(passed);
+    const calls = run.mock.calls.map(([, args]) => args);
+    const probe = calls.find(([cmd]) => cmd === "run") ?? [];
+    const options = ["--network", "--dns", "--cap-drop", "--security-opt", "--pull"];
+    expect(options.map((flag) => probe[probe.indexOf(flag) + 1])).toEqual([
+      target.network,
+      "127.0.0.1",
+      "ALL",
+      "no-new-privileges",
+      "never",
+    ]);
+    expect(probe).toContain("--read-only");
+    expect(probe).toContain("--rm");
+    expect(probe.slice(-3)).toEqual([target.proxyAddress, "3128", "api.cloudflare.com"]);
+    expect(probe.join(" ")).toContain("CONNECT unlisted.invalid:443");
+    const writeProbe = calls.find(([cmd]) => cmd === "exec");
+    expect(writeProbe?.slice(0, 5)).toEqual(["exec", "--", target.container, "/bin/sh", "-c"]);
+    expect(writeProbe?.at(-1)).toContain("/workspace/.git");
+    expect(
+      calls
+        .filter((args) => args.includes("inspect"))
+        .every((args) => args.includes("--format") && !args.join(" ").includes("Config.Env")),
+    ).toBe(true);
+  });
+
+  test.each([
+    ["read-only", { readonly: false }],
+    ["cap-drop ALL", { capDrop: null }],
+    ["pids-limit", { pids: 0 }],
+    ["proxy image ID", { proxyId: "sha256:" + "0".repeat(64) }],
+  ] as const)("fails container settings with missing %s", async (_name, settings) => {
+    const { observe } = observerDouble({ settings });
+    expect((await observe(target, new AbortController().signal)).containerSettings).toBe(false);
+  });
+
+  test.each([
+    { internal: false },
+    { dns: ["8.8.8.8"] },
+    { networks: `${target.network}\nbridge` },
+    { providerObserved: false },
+    { statuses: "200 403 403" },
+    { statuses: "403 200 403" },
+    { statuses: "403 403 200" },
+    { statuses: "403 403" },
+  ])("fails provider egress with %j", async (options) => {
+    const { observe } = observerDouble(options);
+    expect((await observe(target, new AbortController().signal)).providerEgress).toBe(false);
+  });
+
+  test.each([{ inputWritable: true }, { gitPresent: true }, { runnerMount: "/trusted" }])(
+    "fails write boundaries with %j",
+    async (options) => {
+      const { observe } = observerDouble(options);
+      expect((await observe(target, new AbortController().signal)).writeBoundaries).toBe(false);
+    },
+  );
+
+  test("fails closed on Docker errors, malformed data and abort, without returning stderr", async () => {
+    const { observe, run } = observerDouble();
+    run.mockRejectedValue(new Error(transcriptCanary));
+    expect(await observe(target, new AbortController().signal)).toEqual(failed);
+    run.mockResolvedValue({ code: 0, stdout: transcriptCanary, stderr: credential });
+    expect(await observe(target, new AbortController().signal)).toEqual(failed);
+
+    const controller = new AbortController();
+    run.mockImplementation(() => new Promise(() => undefined));
+    const observed = observe(target, controller.signal);
+    controller.abort();
+    expect(await observed).toEqual(failed);
+    run.mockClear();
+    expect(await observe(target, controller.signal)).toEqual(failed);
+    expect(run).not.toHaveBeenCalled();
+  });
+});
+
+const cli = fileURLToPath(new URL("../../../scripts/openhands-qualify.mjs", import.meta.url));
+const exec = promisify(execFile);
+async function cliFixture() {
+  const { request } = await fixture();
+  const config = {
+    mode: "wsl2-host",
+    docker: request.docker,
+    profile: request.profile,
+    harnessImage: request.harnessImage,
+    candidateCommitSha: request.candidateCommitSha,
+    expectedCommitSha: request.expectedCommitSha,
+    positive: request.positive,
+    outsideAllowlist: request.outsideAllowlist,
+  };
+  await mkdir(config.docker.runnerClone);
+  const parent = join(config.docker.workRoot, "..");
+  const configPath = join(parent, "config.json");
+  const out = join(parent, "qualification");
+  return {
+    config,
+    out,
+    run: async () => {
+      await writeFile(configPath, JSON.stringify(config));
+      return exec(process.execPath, [cli, "--config", configPath, "--out", out]);
+    },
+  };
+}
+
+describe("OpenHands qualification CLI", () => {
+  test.each([
+    ["unknown config field", { extra: transcriptCanary }],
+    ["non-host mode", { mode: "ci-double" }],
+    ["unknown Docker field", { docker: { fetch: true } }],
+    ["local provider", { profile: { provider: "local" } }],
+    ["Windows path", { docker: { runnerClone: "C:\\fixture" } }],
+    ["mounted Windows drive", { docker: { workRoot: "/mnt/c/fixture" } }],
+  ])("rejects %s before creating output", async (_name, overrides) => {
+    const { config, out, run } = await cliFixture();
+    if ("docker" in overrides) Object.assign(config.docker, overrides.docker);
+    else if ("profile" in overrides) Object.assign(config.profile, overrides.profile);
+    else Object.assign(config, overrides);
+    await expect(run()).rejects.toMatchObject({
+      code: 1,
+      stdout: "",
+      stderr:
+        "OpenHands qualification could not run. Check configuration and local prerequisites.\n",
+    });
+    await expect(lstat(out)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  test("rejects a symlink at the output location", async () => {
+    const { config, out, run } = await cliFixture();
+    await symlink(config.docker.runnerClone, out);
+    await expect(run()).rejects.toMatchObject({ code: 1, stdout: "" });
+    expect(await readdir(config.docker.runnerClone)).toEqual([]);
+  });
+
+  test.skipIf(process.platform === "linux" && /wsl2/i.test(release()))(
+    "writes only a private, redacted failure receipt on a non-WSL2 host",
+    async () => {
+      const { out, run } = await cliFixture();
+      const failure: unknown = await run().catch((error: unknown) => error);
+      expect(failure).toMatchObject({ code: 1, stderr: "" });
+      const json = await readFile(join(out, "receipt.json"), "utf8");
+      const receipt: unknown = JSON.parse(json);
+      expect(receipt).toMatchObject({ verdict: "failed", mode: "wsl2-host" });
+      if (!isRecord(receipt) || !isRecord(receipt.checks))
+        throw new Error("Missing receipt checks");
+      expect(Object.values(receipt.checks)).toEqual(Array.from({ length: 6 }, () => "failed"));
+      expect(failure).toMatchObject({
+        stdout: JSON.stringify({ verdict: "failed", checks: receipt.checks }) + "\n",
+      });
+      expect(await readdir(out)).toEqual(["receipt.json"]);
+      expect((await lstat(out)).mode & 0o777).toBe(0o700);
+      expect((await lstat(join(out, "receipt.json"))).mode & 0o777).toBe(0o600);
+      for (const canary of [credential, accountId, transcriptCanary, flag.link]) {
+        expect(json).not.toContain(canary);
+      }
+    },
+  );
 });

@@ -37,3 +37,4 @@ export {
   type OpenHandsQualificationReceipt,
   type OpenHandsQualificationResult,
 } from "./openhands-dry-run.js";
+export { createOpenHandsDockerObserver } from "./openhands-observer.js";

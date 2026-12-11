@@ -36,6 +36,7 @@ export interface DockerSessionTarget {
   readonly container: string;
   readonly network: string;
   readonly proxy: string;
+  readonly proxyAddress: string;
 }
 
 export interface HarnessImage {
@@ -169,7 +170,7 @@ export class DockerHostAdapter implements HostAdapter {
   constructor(
     config: DockerHostConfig,
     processes: Processes = nodeProcesses,
-    private readonly onSessionStart?: (target: DockerSessionTarget) => void,
+    private readonly observeSession?: (target: DockerSessionTarget) => Promise<void>,
   ) {
     this.config = config;
     this.processes = processes;
@@ -223,7 +224,15 @@ export class DockerHostAdapter implements HostAdapter {
       "git",
       ["-C", this.config.runnerClone, "-c", "core.hooksPath=/dev/null", ...args],
       this.config.fetch === false
-        ? { env: { GIT_ALLOW_PROTOCOL: "", GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" } }
+        ? {
+            env: {
+              GIT_ALLOW_PROTOCOL: "",
+              GIT_NO_LAZY_FETCH: "1",
+              GIT_NO_REPLACE_OBJECTS: "1",
+              GIT_TERMINAL_PROMPT: "0",
+              GIT_CONFIG_NOSYSTEM: "1",
+            },
+          }
         : undefined,
     );
     if (result.code !== 0) throw new Error(`git ${args[0] ?? ""} failed`);
@@ -244,7 +253,13 @@ export class DockerHostAdapter implements HostAdapter {
     );
     let container: HostDescription["container"] = null;
     if (version !== null && version.code === 0) {
-      const proxy = await this.docker(["image", "inspect", this.config.proxyImage]);
+      const proxy = await this.docker([
+        "image",
+        "inspect",
+        "--format",
+        "{{.Id}}",
+        this.config.proxyImage,
+      ]);
       container = { runtime: `docker ${version.stdout.trim()}`, egressAllowlist: proxy.code === 0 };
     }
     const harnesses: Record<string, string> = {};
@@ -531,11 +546,6 @@ export class DockerHostAdapter implements HostAdapter {
     };
     let result: SessionResult;
     try {
-      this.onSessionStart?.({
-        container: agent,
-        network: `${run.name}-net`,
-        proxy: `${run.name}-proxy`,
-      });
       result = await runAcpTurn(transport, {
         cwd: WORKSPACE_PATH,
         prompt: curatorPrompt(spec),
@@ -545,6 +555,19 @@ export class DockerHostAdapter implements HostAdapter {
       });
     } catch {
       result = { outcome: "failed", report: null };
+    }
+    if (result.outcome === "completed") {
+      // Wait for the completed ACP turn while the agent and its proxy still exist.
+      try {
+        await this.observeSession?.({
+          container: agent,
+          network: `${run.name}-net`,
+          proxy: `${run.name}-proxy`,
+          proxyAddress: this.proxyAddress,
+        });
+      } catch {
+        // A failed observation must not prevent teardown.
+      }
     }
     // The core checks the folder next, so the agent must be gone first.
     child.endInput();
@@ -569,7 +592,7 @@ export class DockerHostAdapter implements HostAdapter {
   async cleanup(workspace: WorkspaceHandle): Promise<void> {
     const run = this.runs.get(workspace.id);
     if (run === undefined) return;
-    for (const suffix of ["agent", "probe", "proxy"]) {
+    for (const suffix of ["agent", "agent-qual-probe", "probe", "proxy"]) {
       await this.docker(["rm", "-f", `${run.name}-${suffix}`]).catch(() => null);
     }
     await this.docker(["network", "rm", `${run.name}-net`]).catch(() => null);
