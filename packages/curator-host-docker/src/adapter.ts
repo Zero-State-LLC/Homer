@@ -12,7 +12,8 @@ import type {
   WorkspaceHandle,
 } from "@zs-home/curator-runner";
 import { randomBytes } from "node:crypto";
-import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { chmod, lstat, mkdir, mkdtemp, open, readdir, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { lineSplitter, runAcpTurn, type AcpTransport } from "./acp.js";
 import { nodeProcesses, type Processes } from "./processes.js";
@@ -37,6 +38,12 @@ export interface DockerSessionTarget {
   readonly network: string;
   readonly proxy: string;
   readonly proxyAddress: string;
+}
+
+interface SessionHooks {
+  readonly prepareWork?: (work: string) => Promise<void>;
+  readonly observeLive?: (target: DockerSessionTarget) => Promise<void>;
+  readonly observeProxy?: (target: DockerSessionTarget) => Promise<void>;
 }
 
 export interface HarnessImage {
@@ -170,7 +177,7 @@ export class DockerHostAdapter implements HostAdapter {
   constructor(
     config: DockerHostConfig,
     processes: Processes = nodeProcesses,
-    private readonly observeSession?: (target: DockerSessionTarget) => Promise<void>,
+    private readonly hooks: SessionHooks = {},
   ) {
     this.config = config;
     this.processes = processes;
@@ -210,7 +217,7 @@ export class DockerHostAdapter implements HostAdapter {
   }
 
   private docker(args: readonly string[]) {
-    return this.processes.run("docker", args);
+    return this.processes.run("docker", args, { timeoutMs: 30_000 });
   }
 
   private async mustDocker(args: readonly string[]): Promise<string> {
@@ -314,6 +321,7 @@ export class DockerHostAdapter implements HostAdapter {
   async exportTree(): Promise<ExportedWorkspace> {
     const dir = await mkdtemp(join(this.config.workRoot, "run-"));
     try {
+      await chmod(dir, 0o700);
       if (this.config.fetch ?? true) {
         await this.git(["fetch", "--quiet", "--no-tags", "origin", "main"]);
       }
@@ -335,6 +343,7 @@ export class DockerHostAdapter implements HostAdapter {
         if (tar.code !== 0) throw new Error("tar failed");
       }
       await rm(archive);
+      await this.hooks.prepareWork?.(work);
       const id = randomBytes(6).toString("hex");
       this.runs.set(id, { dir, base, work, name: `homer-curator-${id}`, secrets: [] });
       return { id, root: WORKSPACE_PATH, inputsRoot: INPUTS_PATH, exportedCommitSha: sha };
@@ -364,9 +373,19 @@ export class DockerHostAdapter implements HostAdapter {
     if (Object.hasOwn(onePassword, name)) return this.onePasswordRead(onePassword[name] ?? "");
     const dir = this.config.secretsDir;
     if (dir === undefined) throw new Error("credential not configured");
-    const path = join(dir, name);
-    if (!(await lstat(path)).isFile()) throw new Error("credential is not a regular file");
-    return singleLine(await readFile(path, "utf8"));
+    const file = await open(
+      join(dir, name),
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    try {
+      const stats = await file.stat();
+      if (!stats.isFile() || stats.uid !== process.getuid?.() || (stats.mode & 0o077) !== 0) {
+        throw new Error("credential file must be private and owner-owned");
+      }
+      return singleLine(await file.readFile("utf8"));
+    } finally {
+      await file.close();
+    }
   }
 
   private async cloudflareAccountId(): Promise<string | null> {
@@ -383,6 +402,8 @@ export class DockerHostAdapter implements HostAdapter {
     const probeScript = join(run.dir, "probe.mjs");
     await writeFile(proxyScript, PROXY_SCRIPT, { mode: 0o444 });
     await writeFile(probeScript, PROBE_SCRIPT, { mode: 0o444 });
+    await chmod(proxyScript, 0o444);
+    await chmod(probeScript, 0o444);
     const locked = [
       "--read-only",
       "--cap-drop",
@@ -417,8 +438,9 @@ export class DockerHostAdapter implements HostAdapter {
       ...locked,
       "--mount",
       `type=bind,src=${proxyScript},dst=/proxy.mjs,readonly`,
-      this.config.proxyImage,
+      "--entrypoint",
       "node",
+      this.config.proxyImage,
       "/proxy.mjs",
       this.proxyAddress,
       String(PROXY_PORT),
@@ -545,6 +567,13 @@ export class DockerHostAdapter implements HostAdapter {
         void child.exited.then(() => listener());
       },
     };
+    const target = {
+      container: agent,
+      network: `${run.name}-net`,
+      proxy: `${run.name}-proxy`,
+      proxyAddress: this.proxyAddress,
+    };
+    const { observeLive, observeProxy } = this.hooks;
     let result: SessionResult;
     try {
       result = await runAcpTurn(transport, {
@@ -553,28 +582,18 @@ export class DockerHostAdapter implements HostAdapter {
         decide: spec.decide,
         timeoutMs: spec.maxDurationMs,
         clientVersion: this.config.clientVersion ?? "0.0.0",
-      });
-    } catch {
-      result = { outcome: "failed", report: null };
-    }
-    if (result.outcome === "completed") {
-      // Wait for the completed ACP turn while the agent and its proxy still exist.
-      try {
-        await this.observeSession?.({
-          container: agent,
-          network: `${run.name}-net`,
-          proxy: `${run.name}-proxy`,
-          proxyAddress: this.proxyAddress,
-        });
-      } catch {
-        // A failed observation must not prevent teardown.
+        ...(observeLive && { onSessionReady: () => observeLive(target) }),
+      }).catch((): SessionResult => ({ outcome: "failed", report: null }));
+      if (result.outcome === "completed") {
+        await observeProxy?.(target).catch(() => undefined);
       }
+    } finally {
+      // The core checks the folder next, so the agent must be gone first.
+      child.endInput();
+      await this.docker(["rm", "-f", agent]).catch(() => null);
+      child.kill();
+      await child.exited;
     }
-    // The core checks the folder next, so the agent must be gone first.
-    child.endInput();
-    await this.docker(["rm", "-f", agent]).catch(() => null);
-    child.kill();
-    await child.exited;
     const left = await this.mustDocker(["ps", "-a", "-q", "--filter", `name=^${agent}$`]);
     if (left !== "") throw new Error("agent container still present");
     return result;

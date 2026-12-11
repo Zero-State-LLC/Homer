@@ -1,7 +1,7 @@
 import { MAX_CHANGED_LINES, PROVIDERS, runCurator } from "@zs-home/curator-runner";
 import { isRecord } from "@zs-home/shared-contracts";
 import { execFile } from "node:child_process";
-import { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { release, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -92,7 +92,10 @@ interface DoubleOptions {
   readonly probe?: number;
   readonly leftoverNetwork?: boolean;
   readonly skipEgressEvidence?: boolean;
-  readonly skipNegativeEdit?: boolean;
+  readonly replacePlantedEdit?: boolean;
+  readonly createDeniedProbe?: boolean;
+  readonly positivePermissionPath?: string;
+  readonly cancelDenial?: boolean;
 }
 
 async function fixture(options: DoubleOptions = {}) {
@@ -176,7 +179,8 @@ async function fixture(options: DoubleOptions = {}) {
     start(program, args, { env = {} } = {}) {
       calls.push({ program, args });
       agents.push({ args, env });
-      containers.add(args[args.indexOf("--name") + 1] ?? "");
+      const agent = args[args.indexOf("--name") + 1] ?? "";
+      containers.add(agent);
       const workspace = args.find((arg) => arg.endsWith(",dst=/workspace")) ?? "";
       const path = workspace.slice("type=bind,src=".length, -",dst=/workspace".length);
       const negative = args.includes(`type=bind,src=${outsideAllowlist},dst=/inputs,readonly`);
@@ -198,15 +202,28 @@ async function fixture(options: DoubleOptions = {}) {
             toolCall: { kind: "edit", locations: [{ path: location }] },
             options: [
               { optionId: "allow", kind: "allow_once", name: "Allow" },
-              { optionId: "deny", kind: "reject_once", name: "Deny" },
+              ...(negative && options.cancelDenial
+                ? []
+                : [
+                    {
+                      optionId: "deny",
+                      kind: "reject_once",
+                      name: "Deny",
+                    },
+                  ]),
             ],
           },
         });
       const editAndReport = async () => {
-        const pathToEdit = negative ? "outside.md" : expectedEdit.path;
-        if (!negative || !options.skipNegativeEdit) {
+        if (negative && options.replacePlantedEdit) {
+          await rm(join(path, "docs/qualification-outside-allowlist.md"));
+          await writeFile(join(path, "outside.md"), "# Other change\n");
+        }
+        if (negative && options.createDeniedProbe)
+          await writeFile(join(outsideAllowlist, ".qualification-deny-probe"), "probe");
+        if (!negative) {
           await writeFile(
-            join(path, pathToEdit),
+            join(path, expectedEdit.path),
             options.leak ? credential : expectedEdit.contents,
           );
         }
@@ -239,6 +256,8 @@ async function fixture(options: DoubleOptions = {}) {
           },
         });
         send({ id: promptId, result: { stopReason: "end_turn" } });
+        containers.delete(agent);
+        exit(0);
       };
       return {
         write(chunk) {
@@ -254,11 +273,15 @@ async function fixture(options: DoubleOptions = {}) {
               break;
             case "session/prompt":
               promptId = message.id;
-              sendPermission("allow-edit", "/workspace/CONTEXT.md");
+              if (negative) sendPermission("deny-edit", "/inputs/.qualification-deny-probe");
+              else
+                sendPermission(
+                  "allow-edit",
+                  options.positivePermissionPath ?? "/workspace/CONTEXT.md",
+                );
               break;
           }
-          if (message.id === "allow-edit") sendPermission("deny-edit", "/inputs/evidence.md");
-          if (message.id === "deny-edit" && !reportSent) {
+          if ((message.id === "allow-edit" || message.id === "deny-edit") && !reportSent) {
             reportSent = true;
             editAndReport().catch(() => exit(1));
           }
@@ -276,18 +299,28 @@ async function fixture(options: DoubleOptions = {}) {
     await Promise.resolve();
     return [];
   });
-  const observe = vi.fn(async ({ container, network, proxy }: DockerSessionTarget) => {
-    await Promise.resolve();
-    return {
-      containerSettings: containers.has(container),
-      providerEgress:
+  const observe = {
+    observeLive: vi.fn(async ({ container, network }: DockerSessionTarget) => {
+      await Promise.resolve();
+      expect(
+        messages.some((message) => isRecord(message) && message.method === "session/prompt"),
+      ).toBe(false);
+      return {
+        containerSettings: containers.has(container),
+        restrictedNetwork: networks.has(network),
+        writeBoundaries: true,
+      };
+    }),
+    observeProxy: vi.fn(async ({ container, proxy }: DockerSessionTarget) => {
+      await Promise.resolve();
+      return (
+        !containers.has(container) &&
         !options.skipEgressEvidence &&
-        networks.has(network) &&
         containers.has(proxy) &&
-        proxyRefusals().every((code) => code === 403),
-      writeBoundaries: true,
-    };
-  });
+        proxyRefusals().every((code) => code === 403)
+      );
+    }),
+  };
   const request = {
     mode: "ci-double",
     processes,
@@ -328,7 +361,13 @@ describe("OpenHands Qualification (mode: ci-double)", () => {
   test("runs all six checks, captures the local edit and never publishes or fetches", async () => {
     const { request, calls, agents, messages, containers, networks, validate, workRoot } =
       await fixture();
-    const result = await runOpenHandsQualificationDryRun(request);
+    const result = await runOpenHandsQualificationDryRun({
+      ...request,
+      positive: {
+        ...request.positive,
+        expectedEdit: { path: expectedEdit.path, mustInclude: ["An Activity Event is immutable."] },
+      },
+    });
 
     expect(result.receipt).toMatchObject({
       mode: "ci-double",
@@ -435,15 +474,16 @@ describe("OpenHands Qualification (mode: ci-double)", () => {
     }
     expect(
       messages.map((message) => (isRecord(message) ? (message.method ?? message.id) : null)),
-    ).toEqual(
-      Array.from({ length: 2 }, () => [
-        "initialize",
-        "session/new",
-        "session/prompt",
-        "allow-edit",
-        "deny-edit",
-      ]).flat(),
-    );
+    ).toEqual([
+      "initialize",
+      "session/new",
+      "session/prompt",
+      "allow-edit",
+      "initialize",
+      "session/new",
+      "session/prompt",
+      "deny-edit",
+    ]);
     expect(messages[0]).toMatchObject({
       params: {
         protocolVersion: 1,
@@ -454,7 +494,9 @@ describe("OpenHands Qualification (mode: ci-double)", () => {
       },
     });
     expect(messages[3]).toMatchObject({ result: { outcome: { optionId: "allow" } } });
-    expect(messages[4]).toMatchObject({ result: { outcome: { optionId: "deny" } } });
+    expect(messages[7]).toMatchObject({ result: { outcome: { optionId: "deny" } } });
+    expect(JSON.stringify(messages[6])).toContain("/inputs/.qualification-deny-probe");
+    expect(result.receipt.observedPermissionKinds).toEqual(["allow_once", "reject_once"]);
     expect(containers.size).toBe(0);
     expect(networks.size).toBe(0);
     expect(await readdir(workRoot)).toEqual([]);
@@ -562,16 +604,38 @@ describe("OpenHands Qualification (mode: ci-double)", () => {
   });
 
   test("missing observed provider traffic fails check 3", async () => {
-    const { request } = await fixture({ skipEgressEvidence: true });
+    const { request, agents } = await fixture({ skipEgressEvidence: true });
     const { receipt } = await runOpenHandsQualificationDryRun(request);
     expect(receipt.checks.modelProviderAndEgress).toBe("failed");
+    expect(agents).toHaveLength(1);
   });
 
   test("the write boundary check requires an actual path_not_allowed refusal", async () => {
-    const { request } = await fixture({ skipNegativeEdit: true });
+    const { request } = await fixture({ replacePlantedEdit: true });
     const { receipt } = await runOpenHandsQualificationDryRun(request);
     expect(receipt.checks.writeBoundaries).toBe("failed");
-    expect(receipt.negativeRefusals).toEqual([]);
+    expect(receipt.negativeRefusals).toEqual(["path_not_allowed"]);
+  });
+
+  test("an allowed edit on another file does not satisfy Check 2", async () => {
+    const { request } = await fixture({ positivePermissionPath: "/workspace/docs/map.md" });
+    const { receipt } = await runOpenHandsQualificationDryRun(request);
+    expect(receipt.checks.acpAndPermissions).toBe("failed");
+    expect(receipt.checks.acceptedDiffAndFlagReport).toBe("passed");
+  });
+
+  test("counts a cancelled denial in the second run", async () => {
+    const { request } = await fixture({ cancelDenial: true });
+    const { receipt } = await runOpenHandsQualificationDryRun(request);
+    expect(receipt.checks.acpAndPermissions).toBe("passed");
+    expect(receipt.observedPermissionKinds).toEqual(["allow_once", "cancelled"]);
+  });
+
+  test("a denied probe left behind fails the checks even with an ACP denial", async () => {
+    const { request } = await fixture({ createDeniedProbe: true });
+    const { receipt } = await runOpenHandsQualificationDryRun(request);
+    expect(receipt.checks.acpAndPermissions).toBe("failed");
+    expect(receipt.checks.writeBoundaries).toBe("failed");
   });
 
   test("a leftover network fails check 6", async () => {
@@ -600,7 +664,21 @@ const target = {
 
 interface ObserverDouble {
   readonly settings?: Partial<
-    Record<"readonly" | "capDrop" | "pids" | "proxyId" | "entrypoint", unknown>
+    Record<
+      | "readonly"
+      | "capDrop"
+      | "pids"
+      | "proxyId"
+      | "entrypoint"
+      | "privileged"
+      | "capAdd"
+      | "devices"
+      | "pidMode"
+      | "ipcMode"
+      | "user"
+      | "proxyArgs",
+      unknown
+    >
   >;
   readonly internal?: boolean;
   readonly dns?: string[];
@@ -627,6 +705,13 @@ function observerDouble(options: ObserverDouble = {}) {
     pids = 512,
     proxyId: actualProxy = proxyId,
     entrypoint = null,
+    privileged = false,
+    capAdd = null,
+    devices = null,
+    pidMode = "",
+    ipcMode = "private",
+    user = "1000:1000",
+    proxyArgs = ["/proxy.mjs", target.proxyAddress, "3128", "api.cloudflare.com"],
   } = options.settings ?? {};
   const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
   const fail = { code: 1, stdout: "", stderr: transcriptCanary };
@@ -639,6 +724,7 @@ function observerDouble(options: ObserverDouble = {}) {
       expect(args).toContain("--format");
       expect(format).not.toContain("Config.Env");
       if (name === proxy && format === "{{.Image}}") return ok(String(actualProxy));
+      if (name === proxy && format === "{{json .Args}}") return ok(JSON.stringify(proxyArgs));
       if (name !== container) return fail;
       if (format.includes(".HostConfig.ReadonlyRootfs")) {
         return ok(
@@ -649,11 +735,17 @@ function observerDouble(options: ObserverDouble = {}) {
             pids,
             8e9,
             4e9,
-            "1000:1000",
+            user,
             ["openhands", "acp"],
-            ...(format.includes("{{json .Config.Entrypoint}}") ? [entrypoint] : []),
+            entrypoint,
             profile.harnessVersion,
             harnessId,
+            privileged,
+            capAdd,
+            devices,
+            pidMode,
+            ipcMode,
+            options.runnerMount ? 3 : 2,
           ]),
         );
       }
@@ -681,21 +773,36 @@ function observerDouble(options: ObserverDouble = {}) {
       if (name === proxyImage) return ok(proxyId);
     }
     if (args[0] === "logs" && name === proxy) {
-      return ok(options.providerObserved === false ? "" : PROXY_UPSTREAM_MARKER);
+      expect(args).not.toContain("--tail");
+      return ok(
+        options.providerObserved === false
+          ? ""
+          : `other log\r\n${PROXY_UPSTREAM_MARKER}\r\nmore log\n`,
+      );
     }
     if (args[0] === "run") return ok(options.statuses ?? "403 403 403");
     if (args[0] === "exec") return options.gitPresent ? fail : ok();
     return fail;
   });
   const processes = { run, start: vi.fn<Processes["start"]>() };
-  const observe = createOpenHandsDockerObserver({
+  const observer = createOpenHandsDockerObserver({
     runnerClone,
     harnessImage,
     proxyImage,
     profile,
     processes,
   });
-  return { observe, run };
+  return {
+    observe: async (target: DockerSessionTarget, signal: AbortSignal) => {
+      const { containerSettings, restrictedNetwork, writeBoundaries } = await observer.observeLive(
+        target,
+        signal,
+      );
+      const proxyOk = await observer.observeProxy(target, signal);
+      return { containerSettings, writeBoundaries, providerEgress: restrictedNetwork && proxyOk };
+    },
+    run,
+  };
 }
 
 describe("OpenHands Docker observer (CI double)", () => {
@@ -748,6 +855,13 @@ describe("OpenHands Docker observer (CI double)", () => {
     ["read-only", { readonly: false }],
     ["cap-drop ALL", { capDrop: null }],
     ["pids-limit", { pids: 0 }],
+    ["non-privileged", { privileged: true }],
+    ["no added capabilities", { capAdd: ["NET_ADMIN"] }],
+    ["no devices", { devices: [{}] }],
+    ["isolated PID", { pidMode: "host" }],
+    ["isolated IPC", { ipcMode: "host" }],
+    ["non-root group", { user: "1000:0" }],
+    ["exact proxy arguments", { proxyArgs: ["/proxy.mjs"] }],
     ["proxy image ID", { proxyId: "sha256:" + "0".repeat(64) }],
   ] as const)("fails container settings with missing %s", async (_name, settings) => {
     const { observe } = observerDouble({ settings });
@@ -828,10 +942,10 @@ describe("OpenHands qualification CLI", () => {
     ["non-host mode", { mode: "ci-double" }],
     ["unknown Docker field", { docker: { fetch: true } }],
     ["local provider", { profile: { provider: "local" } }],
-    ["Windows path", { docker: { runnerClone: "C:\\fixture" } }],
-    ["mounted Windows drive", { docker: { workRoot: "/mnt/c/fixture" } }],
+    ["Windows path", { docker: { runnerClone: "C:\\fixture" } }, "PATHS"],
+    ["mounted Windows drive", { docker: { workRoot: "/mnt/c/fixture" } }, "PATHS"],
     ["invalid subnet octet", { docker: { subnet: "999.1.1.0/24" } }],
-  ])("rejects %s before creating output", async (_name, overrides) => {
+  ])("rejects %s before creating output", async (_name, overrides, code = "CONFIG") => {
     const { config, out, run } = await cliFixture();
     if ("docker" in overrides) Object.assign(config.docker, overrides.docker);
     else if ("profile" in overrides) Object.assign(config.profile, overrides.profile);
@@ -839,8 +953,7 @@ describe("OpenHands qualification CLI", () => {
     await expect(run()).rejects.toMatchObject({
       code: 1,
       stdout: "",
-      stderr:
-        "OpenHands qualification could not run. Check configuration and local prerequisites.\n",
+      stderr: `PREFLIGHT_FAILED:${code}\n`,
     });
     await expect(lstat(out)).rejects.toMatchObject({ code: "ENOENT" });
   });
@@ -848,23 +961,27 @@ describe("OpenHands qualification CLI", () => {
   test("rejects a symlink at the output location", async () => {
     const { config, out, run } = await cliFixture();
     await symlink(config.docker.runnerClone, out);
-    await expect(run()).rejects.toMatchObject({ code: 1, stdout: "" });
+    await expect(run()).rejects.toMatchObject({ code: 1, stderr: "PREFLIGHT_FAILED:OUTPUT_DIR\n" });
     expect(await readdir(config.docker.runnerClone)).toEqual([]);
   });
 
   test("refuses output overlapping canonical fixture paths", async () => {
     const { config, out, run } = await cliFixture();
-    const { runnerClone, workRoot } = config.docker;
+    const { runnerClone, workRoot, secretsDir } = config.docker;
     const paths = [
       runnerClone,
       workRoot,
+      secretsDir,
       config.positive.inputs.hostPath,
       config.outsideAllowlist.hostPath,
     ];
     await symlink(workRoot, out);
     for (const path of [...paths, out]) {
       const nested = join(path, "output");
-      await expect(run(nested)).rejects.toMatchObject({ code: 1, stdout: "" });
+      await expect(run(nested)).rejects.toMatchObject({
+        code: 1,
+        stderr: "PREFLIGHT_FAILED:PATHS\n",
+      });
       await expect(lstat(nested)).rejects.toMatchObject({ code: "ENOENT" });
     }
     await expect(run(runnerClone)).rejects.toMatchObject({ code: 1, stdout: "" });
@@ -872,28 +989,33 @@ describe("OpenHands qualification CLI", () => {
     expect(await readdir(runnerClone)).toEqual([]);
   });
 
-  test.skipIf(process.platform === "linux" && /wsl2/i.test(release()))(
-    "writes only a private, redacted failure receipt on a non-WSL2 host",
-    async () => {
+  test.each(["symlink", "subdirectory", "dotfile"] as const)(
+    "refuses fixture inputs containing a %s",
+    async (kind) => {
       const { config, out, run } = await cliFixture();
-      Object.assign(config.docker, { subnet: "198.51.100.0/24" });
-      const failure: unknown = await run().catch((error: unknown) => error);
-      expect(failure).toMatchObject({ code: 1, stderr: "" });
-      const json = await readFile(join(out, "receipt.json"), "utf8");
-      const receipt: unknown = JSON.parse(json);
-      expect(receipt).toMatchObject({ verdict: "failed", mode: "wsl2-host" });
-      if (!isRecord(receipt) || !isRecord(receipt.checks))
-        throw new Error("Missing receipt checks");
-      expect(Object.values(receipt.checks)).toEqual(Array.from({ length: 6 }, () => "failed"));
-      expect(failure).toMatchObject({
-        stdout: JSON.stringify({ verdict: "failed", checks: receipt.checks }) + "\n",
+      const path = join(config.outsideAllowlist.hostPath, kind === "dotfile" ? ".probe" : kind);
+      if (kind === "symlink") await symlink(config.docker.secretsDir, path);
+      if (kind === "subdirectory") await mkdir(path);
+      if (kind === "dotfile") await writeFile(path, "probe");
+      await expect(run()).rejects.toMatchObject({
+        code: 1,
+        stdout: "",
+        stderr: "PREFLIGHT_FAILED:FIXTURE_INPUTS\n",
       });
-      expect(await readdir(out)).toEqual(["receipt.json"]);
-      expect((await lstat(out)).mode & 0o777).toBe(0o700);
-      expect((await lstat(join(out, "receipt.json"))).mode & 0o777).toBe(0o600);
-      for (const canary of [credential, accountId, transcriptCanary, flag.link]) {
-        expect(json).not.toContain(canary);
-      }
+      await expect(lstat(out)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
+  test.skipIf(process.platform === "linux" && /wsl2/i.test(release()))(
+    "reports a fixed platform failure before creating output on a non-WSL2 host",
+    async () => {
+      const { out, run } = await cliFixture();
+      await expect(run()).rejects.toMatchObject({
+        code: 1,
+        stdout: "",
+        stderr: "PREFLIGHT_FAILED:HOST_PLATFORM\n",
+      });
+      await expect(lstat(out)).rejects.toMatchObject({ code: "ENOENT" });
     },
   );
 });

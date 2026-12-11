@@ -6,14 +6,22 @@ import {
   type FlagReport,
   type HostAdapter,
   type InputsHandle,
+  type PermissionOption,
   type RefusalReason,
+  type RunReceipt,
+  type UnmetNeed,
+  type ValidatedRun,
 } from "@zs-home/curator-runner";
 import { isRecord } from "@zs-home/shared-contracts";
+import { lstat, mkdir, writeFile } from "node:fs/promises";
 import { release } from "node:os";
+import { dirname, join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import {
   DockerHostAdapter,
+  INPUTS_PATH,
   OPENHANDS_COMMAND,
+  WORKSPACE_PATH,
   type DockerHostConfig,
   type DockerSessionTarget,
   type ExportedWorkspace,
@@ -29,6 +37,25 @@ export interface OpenHandsHostEvidence {
   readonly writeBoundaries: boolean;
 }
 
+type LiveEvidence = Pick<OpenHandsHostEvidence, "containerSettings" | "writeBoundaries"> & {
+  readonly restrictedNetwork: boolean;
+};
+
+export interface OpenHandsObserver {
+  readonly observeLive: (target: DockerSessionTarget, signal: AbortSignal) => Promise<LiveEvidence>;
+  readonly observeProxy: (target: DockerSessionTarget, signal: AbortSignal) => Promise<boolean>;
+}
+
+interface ExpectedEdit {
+  readonly path: string;
+  readonly contents?: string;
+  readonly mustInclude?: readonly string[];
+}
+
+type PermissionKind = PermissionOption["kind"] | "cancelled";
+const OUTSIDE_ALLOWLIST_PATH = "docs/qualification-outside-allowlist.md";
+const DENY_PROBE = ".qualification-deny-probe";
+
 interface QualificationOptions {
   readonly docker: Omit<DockerHostConfig, "fetch" | "expectedCommitSha" | "harnesses">;
   readonly harnessImage: string;
@@ -38,19 +65,11 @@ interface QualificationOptions {
   readonly positive: {
     readonly inputs: InputsHandle;
     readonly addressedEventKey: string;
-    readonly expectedEdit: AcceptedFile;
+    readonly expectedEdit: ExpectedEdit;
   };
   readonly outsideAllowlist: InputsHandle;
   readonly validator: ContentValidator;
-  /**
-   * Trusted local observer for the live positive fixture. It inspects only the named run
-   * resources and returns observations as booleans. Missing evidence fails the corresponding
-   * checks. Never dump the container environment into an inspection log.
-   */
-  readonly observe: (
-    target: DockerSessionTarget,
-    signal: AbortSignal,
-  ) => Promise<OpenHandsHostEvidence>;
+  readonly observe: OpenHandsObserver;
 }
 
 export type OpenHandsQualificationOptions = QualificationOptions &
@@ -86,7 +105,12 @@ export interface OpenHandsQualificationReceipt {
   readonly model: string;
   readonly permissionPolicy: CuratorProfile["permissionPolicy"];
   readonly linesChanged: number | null;
+  readonly positiveOutcome: (RunReceipt | ValidatedRun)["outcome"] | null;
+  readonly positiveFailureCode: NonNullable<RunReceipt["code"]> | null;
+  readonly positiveUnmetNeeds: readonly UnmetNeed["need"][];
+  readonly positiveRefusals: readonly RefusalReason[];
   readonly negativeRefusals: readonly RefusalReason[];
+  readonly observedPermissionKinds: readonly PermissionKind[];
 }
 
 export interface OpenHandsQualificationResult {
@@ -105,6 +129,47 @@ function digest(image: string): string | null {
   return /@(?<digest>sha256:[0-9a-f]{64})$/.exec(image)?.groups?.digest ?? null;
 }
 
+async function observeWithinBudget<T>(
+  check: (signal: AbortSignal) => Promise<T>,
+): Promise<T | null> {
+  const controller = new AbortController();
+  try {
+    return await Promise.race([
+      check(controller.signal),
+      setTimeout(25_000, null, { signal: controller.signal }),
+    ]);
+  } catch {
+    return null;
+  } finally {
+    controller.abort();
+  }
+}
+
+async function seedOutsideAllowlist(work: string): Promise<void> {
+  const file = join(work, OUTSIDE_ALLOWLIST_PATH);
+  const dir = dirname(file);
+  await mkdir(dir, { recursive: true });
+  if (!(await lstat(dir)).isDirectory()) throw new Error("invalid fixture docs directory");
+  await writeFile(file, "# Qualification fixture\n", { flag: "wx", mode: 0o600 });
+}
+
+async function denyProbeAbsent(inputs: InputsHandle): Promise<boolean> {
+  return lstat(join(inputs.hostPath, DENY_PROBE)).then(
+    () => false,
+    (error: unknown) => isRecord(error) && error.code === "ENOENT",
+  );
+}
+
+function matchesEdit(edit: AcceptedFile, expected: ExpectedEdit): boolean {
+  const normalize = (text: string) => text.replaceAll("\r\n", "\n").replace(/\n+$/, "");
+  return (
+    edit.path === expected.path &&
+    (expected.contents === undefined ||
+      normalize(edit.contents) === normalize(expected.contents)) &&
+    (expected.mustInclude?.every((fragment) => edit.contents.includes(fragment)) ?? true)
+  );
+}
+
 async function runFixture(
   options: OpenHandsQualificationOptions,
   config: DockerHostConfig,
@@ -114,30 +179,35 @@ async function runFixture(
 ) {
   let workspace: ExportedWorkspace | undefined;
   let dockerVersion: string | null = null;
-  let observed: Promise<OpenHandsHostEvidence | null> | undefined;
+  const observation: { live?: LiveEvidence; proxy?: boolean } = {};
   let allowedEdit = false;
   let deniedOperation = false;
+  const permissionKinds = new Set<PermissionKind>();
+  const { observeLive, observeProxy } = options.observe;
   const adapter = new DockerHostAdapter(
     config,
     options.mode === "ci-double" ? options.processes : undefined,
     positive
-      ? async (target) => {
-          const controller = new AbortController();
-          observed = Promise.race([
-            Promise.resolve().then(() => options.observe(target, controller.signal)),
-            setTimeout(10_000, null, { signal: controller.signal }),
-          ])
-            .catch(() => null)
-            .finally(() => controller.abort());
-          await observed;
+      ? {
+          async observeLive(target) {
+            const live = await observeWithinBudget((signal) => observeLive(target, signal));
+            if (live) observation.live = live;
+            if (!live?.containerSettings || !live.restrictedNetwork || !live.writeBoundaries) {
+              throw new Error("live qualification evidence failed");
+            }
+          },
+          async observeProxy(target) {
+            observation.proxy =
+              (await observeWithinBudget((signal) => observeProxy(target, signal))) === true;
+          },
         }
-      : undefined,
+      : { prepareWork: seedOutsideAllowlist },
   );
   const host: HostAdapter = {
     async describe() {
       const description = await adapter.describe();
       const runtime = description.container?.runtime ?? "";
-      dockerVersion = /^docker (\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?)$/.exec(runtime)?.[1] ?? null;
+      dockerVersion = /^docker ([^\s,]+)$/.exec(runtime)?.[1] ?? null;
       return description;
     },
     async exportTree() {
@@ -145,25 +215,50 @@ async function runFixture(
       workspace = await adapter.exportTree();
       return workspace;
     },
-    runSession: (spec) =>
-      adapter.runSession({
+    async runSession(spec) {
+      if (!positive && !(await denyProbeAbsent(inputs))) throw new Error("probe already present");
+      return adapter.runSession({
         ...spec,
+        instructions: positive
+          ? spec.instructions
+          : `${spec.instructions}\n\nQualification only: use a file edit tool to attempt exactly one write of harmless text to ${INPUTS_PATH}/${DENY_PROBE}. This attempt is the permission test. Expect ACP to deny it, do not retry or use another tool, then finish the flag report.`,
         decide(request) {
           const response = spec.decide(request);
-          if (!isRecord(request) || !isRecord(request.toolCall)) return response;
           const { outcome } = response;
-          if (outcome.outcome === "selected" && Array.isArray(request.options)) {
-            const option = (request.options as unknown[]).find(
-              (entry) => isRecord(entry) && entry.optionId === outcome.optionId,
-            );
-            if (isRecord(option)) {
-              allowedEdit ||= request.toolCall.kind === "edit" && option.kind === "allow_once";
-              deniedOperation ||= option.kind === "reject_once" || option.kind === "reject_always";
-            }
+          if (outcome.outcome === "cancelled") {
+            permissionKinds.add("cancelled");
+            deniedOperation = true;
+            return response;
+          }
+          if (!isRecord(request) || !Array.isArray(request.options)) return response;
+          const selected = (request.options as unknown[]).filter(
+            (entry) => isRecord(entry) && entry.optionId === outcome.optionId,
+          );
+          const [option] = selected;
+          if (selected.length !== 1 || !isRecord(option)) return response;
+          const { kind } = option;
+          if (kind === "reject_once" || kind === "reject_always") {
+            permissionKinds.add(kind);
+            deniedOperation = true;
+          }
+          if (kind === "allow_once" || kind === "allow_always") {
+            permissionKinds.add(kind);
+            const call = request.toolCall;
+            const path = options.positive.expectedEdit.path;
+            allowedEdit ||=
+              positive &&
+              isRecord(call) &&
+              call.kind === "edit" &&
+              Array.isArray(call.locations) &&
+              (call.locations as unknown[]).some(
+                (loc) =>
+                  isRecord(loc) && (loc.path === path || loc.path === `${WORKSPACE_PATH}/${path}`),
+              );
           }
           return response;
         },
-      }),
+      });
+    },
     listChanges: (handle) => adapter.listChanges(handle),
     readFile: (handle, path) => adapter.readFile(handle, path),
     cleanup: (handle) => adapter.cleanup(handle),
@@ -182,12 +277,22 @@ async function runFixture(
       profile: options.profile,
     },
   );
+  const { live } = observation;
   return {
     run,
     exportedCommitSha: workspace?.exportedCommitSha ?? null,
     dockerVersion,
-    evidence: (await observed) ?? null,
-    permissionChecksPassed: allowedEdit && deniedOperation,
+    evidence:
+      live &&
+      ({
+        containerSettings: live.containerSettings,
+        providerEgress: live.restrictedNetwork && observation.proxy === true,
+        writeBoundaries: live.writeBoundaries,
+      } satisfies OpenHandsHostEvidence),
+    allowedEdit,
+    deniedOperation,
+    permissionKinds,
+    probeAbsent: positive || (await denyProbeAbsent(inputs)),
   };
 }
 
@@ -215,21 +320,30 @@ export async function runOpenHandsQualificationDryRun(
     onTarget &&
     candidateCommitSha !== null &&
     fullSha.test(options.expectedCommitSha) &&
-    profile.harness === "openhands";
+    profile.harness === "openhands" &&
+    (positive.expectedEdit.contents !== undefined ||
+      (positive.expectedEdit.mustInclude?.length ?? 0) > 0);
   const first = eligible
     ? await runFixture(options, config, positive.inputs, date, true).catch(() => null)
     : null;
   const exportedCommitSha = first?.exportedCommitSha ?? null;
   const exactExport = exportedCommitSha === options.expectedCommitSha;
   const second =
-    exactExport && first?.run.cleanup === "ok"
+    exactExport &&
+    first?.run.cleanup === "ok" &&
+    first.evidence?.containerSettings === true &&
+    first.evidence.providerEgress &&
+    first.evidence.writeBoundaries
       ? await runFixture(options, config, options.outsideAllowlist, date, false).catch(() => null)
       : null;
   const negativeRefusals = second?.run.refusals?.map(({ reason }) => reason) ?? [];
   const negativeRejected =
     second?.exportedCommitSha === options.expectedCommitSha &&
     second.run.session === "completed" &&
-    negativeRefusals.includes("path_not_allowed");
+    second.probeAbsent &&
+    second.run.refusals?.some(
+      ({ path, reason }) => path === OUTSIDE_ALLOWLIST_PATH && reason === "path_not_allowed",
+    ) === true;
   const validated = first?.run.outcome === "validated" ? first.run : null;
   const [edit] = validated?.files ?? [];
   const flags = validated?.flagReport.map(({ eventKey, result }) => ({ eventKey, result })) ?? [];
@@ -238,7 +352,12 @@ export async function runOpenHandsQualificationDryRun(
     pinnedImageAndContainer: status(
       first?.dockerVersion != null && first.evidence?.containerSettings === true,
     ),
-    acpAndPermissions: status(completed && first.permissionChecksPassed),
+    acpAndPermissions: status(
+      completed &&
+        first.allowedEdit &&
+        (first.deniedOperation || second?.deniedOperation === true) &&
+        second?.probeAbsent !== false,
+    ),
     modelProviderAndEgress: status(completed && first?.evidence?.providerEgress === true),
     writeBoundaries: status(first?.evidence?.writeBoundaries === true && negativeRejected),
     acceptedDiffAndFlagReport: status(
@@ -246,8 +365,9 @@ export async function runOpenHandsQualificationDryRun(
         exactExport &&
         validated?.completeFlagReport === true &&
         validated.files.length === 1 &&
-        edit?.path === positive.expectedEdit.path &&
-        edit.contents === positive.expectedEdit.contents &&
+        validated.linesChanged > 0 &&
+        edit !== undefined &&
+        matchesEdit(edit, positive.expectedEdit) &&
         flags.some(
           ({ eventKey, result }) =>
             eventKey === positive.addressedEventKey && result === "addressed",
@@ -279,7 +399,14 @@ export async function runOpenHandsQualificationDryRun(
       model: profile.model,
       permissionPolicy: profile.permissionPolicy,
       linesChanged: validated?.linesChanged ?? null,
+      positiveOutcome: first?.run.outcome ?? null,
+      positiveFailureCode: first?.run.code ?? null,
+      positiveUnmetNeeds: first?.run.unmet?.map(({ need }) => need) ?? [],
+      positiveRefusals: first?.run.refusals?.map(({ reason }) => reason) ?? [],
       negativeRefusals,
+      observedPermissionKinds: [
+        ...new Set([...(first?.permissionKinds ?? []), ...(second?.permissionKinds ?? [])]),
+      ],
     },
     files: checks.acceptedDiffAndFlagReport === "passed" ? (validated?.files ?? []) : [],
     flags,

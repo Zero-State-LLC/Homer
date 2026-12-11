@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { constants } from "node:fs";
 import {
+  access,
   lstat,
   mkdir,
   mkdtemp,
@@ -10,11 +12,14 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { release, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import {
   createOpenHandsDockerObserver,
+  HARNESS_VERSION_LABEL,
+  nodeProcesses,
   runOpenHandsQualificationDryRun,
 } from "@zs-home/curator-host-docker";
 
@@ -26,6 +31,20 @@ const OP_REFERENCE = /^op:\/\/[^\r\n\0]+$/;
 const WINDOWS = /^(?:[a-z]:|\/mnt\/[a-z](?:\/|$)|\/\/)|\\/i;
 const CREDENTIALS = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CLOUDFLARE_AI_TOKEN"];
 const CHECKER = "scripts/check-agents-md.sh";
+
+const REPO = fileURLToPath(new URL("..", import.meta.url));
+const IMAGE_ID = /^sha256:[0-9a-f]{64}$/;
+const UNIX_SOCKET = /^unix:\/\/\/[^\s]+$/;
+
+class PreflightError extends Error {}
+
+async function preflight(code, check) {
+  try {
+    return await check();
+  } catch {
+    throw new PreflightError(code);
+  }
+}
 
 function requireConfig(condition) {
   if (!condition) throw new Error("Invalid qualification configuration");
@@ -65,10 +84,15 @@ function filePath(path) {
 function fixtureInputs(value) {
   keys(value, ["hostPath", "flags"]);
   requireConfig(Array.isArray(value.flags));
+  const eventKeys = new Set();
+  const links = new Set();
   for (const flag of value.flags) {
     keys(flag, ["eventKey", "link", "complete"]);
     requireConfig(matches(flag.eventKey, EVENT_KEY) && typeof flag.complete === "boolean");
     requireConfig(matches(flag.link, /^https:\/\/[^\s@/]+(?:\/[^\s]*)?$/));
+    requireConfig(!eventKeys.has(flag.eventKey) && !links.has(flag.link));
+    eventKeys.add(flag.eventKey);
+    links.add(flag.link);
   }
 }
 
@@ -121,7 +145,7 @@ function validateConfig(config) {
     requireConfig(
       [docker.user.uid, docker.user.gid].every(Number.isSafeInteger) &&
         docker.user.uid > 0 &&
-        docker.user.gid >= 0,
+        docker.user.gid > 0,
     );
   }
 
@@ -147,10 +171,15 @@ function validateConfig(config) {
   keys(positive, ["inputs", "addressedEventKey", "expectedEdit"]);
   fixtureInputs(positive.inputs);
   fixtureInputs(outsideAllowlist);
-  keys(positive.expectedEdit, ["path", "contents"]);
+  keys(positive.expectedEdit, ["path"], ["contents", "mustInclude"]);
+  const { path, contents, mustInclude } = positive.expectedEdit;
   requireConfig(
-    filePath(positive.expectedEdit.path) &&
-      typeof positive.expectedEdit.contents === "string" &&
+    filePath(path) &&
+      (contents === undefined || typeof contents === "string") &&
+      (mustInclude === undefined ||
+        (Array.isArray(mustInclude) &&
+          mustInclude.every((part) => typeof part === "string" && part.length > 0))) &&
+      (contents !== undefined || (mustInclude?.length ?? 0) > 0) &&
       positive.inputs.flags.some(
         (flag) => flag.complete && flag.eventKey === positive.addressedEventKey,
       ),
@@ -159,7 +188,7 @@ function validateConfig(config) {
     requireConfig(config.agentsMdChecker !== undefined);
 }
 
-function check(command, args, cwd) {
+function exitCode(command, args, cwd) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       cwd,
@@ -170,7 +199,7 @@ function check(command, args, cwd) {
       env: { PATH: process.env.PATH, HOME: process.env.HOME },
     });
     child.on("error", reject);
-    child.on("close", (code) => resolve(code === 0));
+    child.on("close", resolve);
   });
 }
 
@@ -183,36 +212,53 @@ async function contentValidator(checkerPath) {
     checker = await readFile(await existingPath(checkerPath));
     requireConfig(createHash("sha256").update(checker).digest("hex") === pin.files[CHECKER]);
   }
-  const lintConfig = new URL("../.markdownlint-cli2.yaml", import.meta.url);
-  return {
-    async validate(files) {
-      const scratch = await mkdtemp(join(tmpdir(), "openhands-content-"));
-      try {
-        const configPath = join(scratch, ".markdownlint-cli2.yaml");
-        await writeFile(configPath, await readFile(lintConfig), { mode: 0o600 });
-        const failures = [];
-        for (const { path, contents } of files) {
-          requireConfig(filePath(path));
-          const target = join(scratch, path);
-          await mkdir(dirname(target), { recursive: true, mode: 0o700 });
-          await writeFile(target, contents, { flag: "wx", mode: 0o600 });
-          if (!(await check("markdownlint-cli2", ["--config", configPath, `./${path}`], scratch))) {
-            failures.push({ path, check: "markdownlint" });
-          }
-          if (path === "AGENTS.md") {
-            const script = join(scratch, "check-agents-md.sh");
-            if (checker) await writeFile(script, checker, { flag: "wx", mode: 0o600 });
-            if (!checker || !(await check("/bin/bash", [script, target], scratch))) {
-              failures.push({ path, check: "agents_md" });
-            }
+  const lintConfig = await readFile(join(REPO, ".markdownlint-cli2.yaml"));
+  const localLint = join(REPO, "node_modules", ".bin", "markdownlint-cli2");
+  const lint = await access(localLint, constants.X_OK).then(
+    () => localLint,
+    () => "markdownlint-cli2",
+  );
+  const lintFile = (scratch, configPath, path) =>
+    exitCode(lint, ["--config", configPath, `./${path}`], scratch);
+  const withScratch = async (use) => {
+    const scratch = await mkdtemp(join(tmpdir(), "openhands-content-"));
+    try {
+      const configPath = join(scratch, ".markdownlint-cli2.yaml");
+      await writeFile(configPath, lintConfig, { mode: 0o600 });
+      return await use(scratch, configPath);
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  };
+  const preflight = () =>
+    withScratch(async (scratch, configPath) => {
+      await writeFile(join(scratch, "valid.md"), "# Qualification fixture\n");
+      await writeFile(join(scratch, "invalid.md"), "# First\n\n# Second\n");
+      requireConfig((await lintFile(scratch, configPath, "valid.md")) === 0);
+      requireConfig((await lintFile(scratch, configPath, "invalid.md")) === 1);
+    });
+  const validate = (files) =>
+    withScratch(async (scratch, configPath) => {
+      const failures = [];
+      for (const { path, contents } of files) {
+        requireConfig(filePath(path));
+        const target = join(scratch, path);
+        await mkdir(dirname(target), { recursive: true, mode: 0o700 });
+        await writeFile(target, contents, { flag: "wx", mode: 0o600 });
+        if ((await lintFile(scratch, configPath, path)) !== 0) {
+          failures.push({ path, check: "markdownlint" });
+        }
+        if (path === "AGENTS.md") {
+          const script = join(scratch, "check-agents-md.sh");
+          if (checker) await writeFile(script, checker, { flag: "wx", mode: 0o600 });
+          if (!checker || (await exitCode("/bin/bash", [script, target], scratch)) !== 0) {
+            failures.push({ path, check: "agents_md" });
           }
         }
-        return failures;
-      } finally {
-        await rm(scratch, { recursive: true, force: true });
       }
-    },
-  };
+      return failures;
+    });
+  return { preflight, validate };
 }
 
 function argumentPath(value) {
@@ -225,49 +271,143 @@ function contains(parent, path) {
   return difference !== ".." && !difference.startsWith("../");
 }
 
-async function outputDir(path, fixturePaths) {
-  const out = join(await existingPath(dirname(path)), basename(linuxPath(path)));
-  requireConfig(
-    fixturePaths.every((fixture) => !contains(fixture, out) && !contains(out, fixture)),
-  );
-  await mkdir(out, { mode: 0o700 }).catch((error) => {
-    if (error.code !== "EEXIST") throw error;
+function disjoint(left, right) {
+  return !contains(left, right) && !contains(right, left);
+}
+
+async function checkOutput(out, create = false) {
+  if (create) {
+    await mkdir(out, { mode: 0o700 }).catch((error) => {
+      if (error.code !== "EEXIST") throw error;
+    });
+  }
+  const stats = await lstat(out).catch((error) => {
+    if (create || error.code !== "ENOENT") throw error;
+    return null;
   });
-  const stats = await lstat(out);
+  if (stats === null) return;
   requireConfig(
     stats.isDirectory() &&
       stats.uid === process.getuid() &&
-      (stats.mode & 0o7777) === 0o700 &&
+      (stats.mode & 0o0777) === 0o700 &&
       (await readdir(out)).length === 0,
   );
-  return out;
+}
+
+async function fixtureDirectory(path) {
+  const stats = await lstat(path);
+  requireConfig(stats.isDirectory() && stats.uid === process.getuid());
+  const entries = await readdir(path, { withFileTypes: true });
+  requireConfig(entries.every((entry) => entry.isFile() && !entry.name.startsWith(".")));
+}
+
+async function commandOutput(command, args) {
+  const result = await nodeProcesses.run(command, args, { timeoutMs: 15_000 });
+  requireConfig(result.code === 0);
+  return result.stdout;
+}
+
+async function preflightDocker(config) {
+  await preflight("DOCKER_LOCAL_LINUX", async () => {
+    const host = process.env.DOCKER_HOST;
+    requireConfig(host === undefined || UNIX_SOCKET.test(host));
+    const docker = (args) => commandOutput("docker", args);
+    const context = (await docker(["context", "show"])).trim();
+    requireConfig(context.length > 0);
+    const endpoint = await docker([
+      "context",
+      "inspect",
+      "--format",
+      "{{.Endpoints.docker.Host}}",
+      "--",
+      context,
+    ]);
+    requireConfig(UNIX_SOCKET.test(endpoint.trim()));
+    requireConfig((await docker(["version", "--format", "{{.Server.Os}}"])).trim() === "linux");
+  });
+  await preflight("HARNESS_IMAGE", async () => {
+    const format = `[{{json .Id}},{{json .Config.Entrypoint}},{{json .Config.Volumes}},{{json (index .Config.Labels "${HARNESS_VERSION_LABEL}")}}]`;
+    const stdout = await commandOutput("docker", [
+      "image",
+      "inspect",
+      "--format",
+      format,
+      "--",
+      config.harnessImage,
+    ]);
+    const [imageId, entrypoint, volumes, version] = JSON.parse(stdout);
+    requireConfig(
+      matches(imageId, IMAGE_ID) &&
+        (entrypoint === null || (Array.isArray(entrypoint) && entrypoint.length === 0)) &&
+        (volumes === null ||
+          (typeof volumes === "object" &&
+            !Array.isArray(volumes) &&
+            Object.keys(volumes).length === 0)) &&
+        version === config.profile.harnessVersion,
+    );
+  });
+  await preflight("PROXY_IMAGE", async () => {
+    const stdout = await commandOutput("docker", [
+      "image",
+      "inspect",
+      "--format",
+      "{{.Id}}",
+      "--",
+      config.docker.proxyImage,
+    ]);
+    requireConfig(IMAGE_ID.test(stdout.trim()));
+  });
 }
 
 async function main() {
-  const { values } = parseArgs({
-    options: {
-      config: { type: "string", multiple: true },
-      out: { type: "string", multiple: true },
-    },
+  const { config, output } = await preflight("CONFIG", async () => {
+    const { values } = parseArgs({
+      options: {
+        config: { type: "string", multiple: true },
+        out: { type: "string", multiple: true },
+      },
+    });
+    requireConfig(values.config?.length === 1 && values.out?.length === 1);
+    const config = JSON.parse(
+      await readFile(await existingPath(argumentPath(values.config[0])), "utf8"),
+    );
+    validateConfig(config);
+    return { config, output: linuxPath(argumentPath(values.out[0])) };
   });
-  requireConfig(values.config?.length === 1 && values.out?.length === 1);
-  const config = JSON.parse(
-    await readFile(await existingPath(argumentPath(values.config[0])), "utf8"),
-  );
-  validateConfig(config);
   const { docker, profile, harnessImage, positive, outsideAllowlist, agentsMdChecker } = config;
-  for (const key of ["runnerClone", "workRoot", "secretsDir"]) {
-    if (docker[key] !== undefined) docker[key] = await existingPath(docker[key]);
-  }
-  positive.inputs.hostPath = await existingPath(positive.inputs.hostPath);
-  outsideAllowlist.hostPath = await existingPath(outsideAllowlist.hostPath);
-  const validator = await contentValidator(agentsMdChecker);
-  const out = await outputDir(argumentPath(values.out[0]), [
-    docker.workRoot,
-    docker.runnerClone,
-    positive.inputs.hostPath,
-    outsideAllowlist.hostPath,
-  ]);
+  const fixtures = [positive.inputs, outsideAllowlist];
+  const out = await preflight("PATHS", async () => {
+    for (const key of ["runnerClone", "workRoot", "secretsDir"]) {
+      if (docker[key] !== undefined) docker[key] = await existingPath(docker[key]);
+    }
+    const protectedPaths = [docker.runnerClone, docker.workRoot, docker.secretsDir].filter(Boolean);
+    const out = join(await existingPath(dirname(output)), basename(output));
+    requireConfig(protectedPaths.every((path) => disjoint(path, out)));
+    for (const fixture of fixtures) {
+      fixture.hostPath = await existingPath(fixture.hostPath);
+      requireConfig([...protectedPaths, out].every((path) => disjoint(path, fixture.hostPath)));
+    }
+    return out;
+  });
+  await preflight("FIXTURE_INPUTS", async () => {
+    await Promise.all(fixtures.map(({ hostPath }) => fixtureDirectory(hostPath)));
+  });
+  await preflight("OUTPUT_DIR", () => checkOutput(out));
+  await preflight("HOST_PLATFORM", () =>
+    requireConfig(process.platform === "linux" && /wsl2/i.test(release())),
+  );
+  await preflight("CANDIDATE_CHECKOUT", async () => {
+    const git = (args) => commandOutput("git", ["-C", REPO, ...args]);
+    requireConfig((await git(["rev-parse", "HEAD^{commit}"])).trim() === config.candidateCommitSha);
+    requireConfig((await git(["status", "--porcelain", "--untracked-files=no"])) === "");
+  });
+  await preflightDocker(config);
+  const validator = await preflight("CONTENT_VALIDATOR", async () => {
+    const validator = await contentValidator(agentsMdChecker);
+    await validator.preflight();
+    return validator;
+  });
+  await preflight("OUTPUT_DIR", () => checkOutput(out, true));
   const result = await runOpenHandsQualificationDryRun({
     mode: "wsl2-host",
     docker,
@@ -303,9 +443,11 @@ async function main() {
 try {
   process.umask(0o077);
   process.exitCode = await main();
-} catch {
+} catch (error) {
   console.error(
-    "OpenHands qualification could not run. Check configuration and local prerequisites.",
+    error instanceof PreflightError
+      ? `PREFLIGHT_FAILED:${error.message}`
+      : "QUALIFICATION_FAILED:LOCAL_RESULT",
   );
   process.exitCode = 1;
 }

@@ -33,6 +33,7 @@ export { holdsSecret, lineDistance, listTreeChanges, readAcceptedFile } from "./
 export {
   runOpenHandsQualificationDryRun,
   type OpenHandsHostEvidence,
+  type OpenHandsObserver,
   type OpenHandsQualificationOptions,
   type OpenHandsQualificationReceipt,
   type OpenHandsQualificationResult,

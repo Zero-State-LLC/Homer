@@ -9,7 +9,7 @@ import {
   WORKSPACE_PATH,
   type DockerSessionTarget,
 } from "./adapter.js";
-import type { OpenHandsHostEvidence } from "./openhands-dry-run.js";
+import type { OpenHandsObserver } from "./openhands-dry-run.js";
 import { nodeProcesses, type Processes } from "./processes.js";
 import { PROXY_PORT, PROXY_UPSTREAM_MARKER } from "./proxy.js";
 
@@ -27,7 +27,8 @@ const SETTINGS_FORMAT = `[
   {{json .HostConfig.Memory}},{{json .HostConfig.NanoCpus}},{{json .Config.User}},
   {{json .Config.Cmd}},{{json .Config.Entrypoint}},
   {{json (index .Config.Labels "${HARNESS_VERSION_LABEL}")}},
-  {{json .Image}}
+  {{json .Image}},{{json .HostConfig.Privileged}},{{json .HostConfig.CapAdd}},
+  {{json .HostConfig.Devices}},{{json .HostConfig.PidMode}},{{json .HostConfig.IpcMode}},{{len .Mounts}}
 ]`.replaceAll("\n", "");
 const NETWORKS_FORMAT =
   "{{range $name, $endpoint := .NetworkSettings.Networks}}{{println $name}}{{end}}";
@@ -65,7 +66,7 @@ const [host, port, allowed] = process.argv.slice(1);
 const resolver = new Resolver({ timeout: 1000, tries: 1 });
 const dnsBlocked = resolver.resolve4(allowed).then(
   () => false,
-  ({ code }) => ["ENOTFOUND", "ENODATA", "ETIMEOUT", "ECONNREFUSED", "ESERVFAIL", "EREFUSED"].includes(code),
+  ({ code }) => ["ECONNREFUSED", "ETIMEOUT", "ESERVFAIL", "EREFUSED"].includes(code),
 );
 const deadline = setTimeout(() => process.exit(1), 3000);
 function probe(request) {
@@ -107,13 +108,7 @@ function within(path: string, parent: string): boolean {
 }
 
 function validMounts(stdout: string, runnerClone: string): boolean {
-  const mounts = stdout
-    .split("\n")
-    .map(tuple)
-    .filter(
-      ([type, source, dest, rw]) =>
-        !(type === "tmpfs" && source === "" && dest === "/tmp" && rw === true),
-    );
+  const mounts = stdout.split("\n").map(tuple);
   return (
     mounts.length === 2 &&
     mounts.every(
@@ -129,143 +124,199 @@ function validMounts(stdout: string, runnerClone: string): boolean {
   );
 }
 
+function validTarget({ container, proxy, network, proxyAddress }: DockerSessionTarget): boolean {
+  const run = container.slice(0, -"-agent".length);
+  return (
+    /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(run) &&
+    container === `${run}-agent` &&
+    network === `${run}-net` &&
+    proxy === `${run}-proxy` &&
+    isIP(proxyAddress) === 4
+  );
+}
+
+function emptyList(value: unknown): boolean {
+  return value === null || (Array.isArray(value) && value.length === 0);
+}
+
+async function untilAbort<T>(signal: AbortSignal, failed: T, check: () => Promise<T>): Promise<T> {
+  if (signal.aborted) return failed;
+  let onAbort: () => void = () => undefined;
+  const aborted = new Promise<T>((resolve) => {
+    onAbort = () => resolve(failed);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([check().catch(() => failed), aborted]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
 /** Observes live Docker resources through field projections and trusted, fixed probes. */
-export function createOpenHandsDockerObserver(options: ObserverOptions) {
+export function createOpenHandsDockerObserver(options: ObserverOptions): OpenHandsObserver {
   const { profile, proxyImage, harnessImage, processes = nodeProcesses } = options;
   const [allowedHost] = PROVIDERS[profile.provider].egressHosts;
-  return async (
-    target: DockerSessionTarget,
-    signal: AbortSignal,
-  ): Promise<OpenHandsHostEvidence> => {
-    const failed = { containerSettings: false, providerEgress: false, writeBoundaries: false };
-    const { container, proxy, network, proxyAddress } = target;
-    const run = container.slice(0, -"-agent".length);
-    if (
-      signal.aborted ||
-      !/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(run) ||
-      container !== `${run}-agent` ||
-      network !== `${run}-net` ||
-      proxy !== `${run}-proxy` ||
-      isIP(proxyAddress) !== 4
-    )
-      return failed;
 
-    const docker = async (args: readonly string[]): Promise<string> => {
-      signal.throwIfAborted();
-      const result = await processes.run("docker", args, { signal, timeoutMs: 8000 });
-      signal.throwIfAborted();
-      if (result.code !== 0) throw new Error("Docker observation failed");
-      return result.stdout.trim();
-    };
-    const inspect = (name: string, format: string) =>
-      docker(["inspect", "--type", "container", "--format", format, "--", name]);
-    const imageId = (image: string) =>
-      docker(["image", "inspect", "--format", "{{.Id}}", "--", image]);
-
-    const settings = async () => {
-      const [stdout, proxyId, pinnedHarness, pinnedProxy] = await Promise.all([
-        inspect(container, SETTINGS_FORMAT),
-        inspect(proxy, "{{.Image}}"),
-        imageId(harnessImage),
-        imageId(proxyImage),
-      ]);
-      const [root, caps, security, pids, memory, cpu, user, command, entrypoint, label, image] =
-        tuple(stdout);
-      return (
-        root === true &&
-        JSON.stringify(caps) === '["ALL"]' &&
-        Array.isArray(security) &&
-        security.some(
-          (option: unknown) =>
-            typeof option === "string" && /^no-new-privileges(?:[=:]true)?$/.test(option),
-        ) &&
-        pids === 512 &&
-        typeof memory === "number" &&
-        Number.isSafeInteger(memory) &&
-        memory > 0 &&
-        typeof cpu === "number" &&
-        Number.isSafeInteger(cpu) &&
-        cpu > 0 &&
-        typeof user === "string" &&
-        /^[1-9]\d*:\d+$/.test(user) &&
-        JSON.stringify(command) === JSON.stringify(OPENHANDS_COMMAND) &&
-        (entrypoint === null || (Array.isArray(entrypoint) && entrypoint.length === 0)) &&
-        label === profile.harnessVersion &&
-        DIGEST.test(pinnedHarness) &&
-        image === pinnedHarness &&
-        DIGEST.test(pinnedProxy) &&
-        proxyId === pinnedProxy
-      );
-    };
-    const egress = async () => {
-      const [internal, dns, networks, provider] = await Promise.all([
-        docker(["network", "inspect", "--format", "{{.Internal}}", "--", network]),
-        inspect(container, DNS_FORMAT),
-        inspect(container, NETWORKS_FORMAT),
-        docker(["logs", "--tail", "1", "--", proxy]),
-      ]);
-      return (
-        internal === "true" &&
-        JSON.stringify(tuple(dns)) === '["127.0.0.1"]' &&
-        networks === network &&
-        provider === PROXY_UPSTREAM_MARKER &&
-        allowedHost !== undefined &&
-        (await docker([
-          "run",
-          "--rm",
-          "--pull",
-          "never",
-          "--name",
-          `${container}-qual-probe`,
-          "--label",
-          `${RUN_LABEL}=${run}`,
-          "--network",
-          network,
-          "--dns",
-          "127.0.0.1",
-          "--read-only",
-          "--cap-drop",
-          "ALL",
-          "--security-opt",
-          "no-new-privileges",
-          "--user",
-          "65534:65534",
-          "--pids-limit",
-          "64",
-          "--memory",
-          "128m",
-          "--entrypoint",
-          "node",
-          "--",
-          proxyImage,
-          "--input-type=module",
-          "-e",
-          EGRESS_PROBE,
-          "--",
-          proxyAddress,
-          String(PROXY_PORT),
-          allowedHost,
-        ])) === "403 403 403"
-      );
-    };
-    const writes = async () =>
-      validMounts(await inspect(container, MOUNTS_FORMAT), options.runnerClone) &&
-      (await docker(["exec", "--", container, "/bin/sh", "-c", WRITE_PROBE])) === "";
-
-    let onAbort: () => void = () => undefined;
-    const aborted = new Promise<OpenHandsHostEvidence>((resolveAbort) => {
-      onAbort = () => resolveAbort(failed);
-      signal.addEventListener("abort", onAbort, { once: true });
-    });
-    const checks = Promise.all([
-      settings().catch(() => false),
-      egress().catch(() => false),
-      writes().catch(() => false),
-    ]).then(([containerSettings, providerEgress, writeBoundaries]) =>
-      signal.aborted ? failed : { containerSettings, providerEgress, writeBoundaries },
+  const docker = async (signal: AbortSignal, args: readonly string[]): Promise<string> => {
+    signal.throwIfAborted();
+    const result = await processes.run("docker", args, { signal, timeoutMs: 8000 });
+    signal.throwIfAborted();
+    if (result.code !== 0) throw new Error("Docker observation failed");
+    return result.stdout;
+  };
+  const inspect = (signal: AbortSignal, name: string, format: string) =>
+    docker(signal, ["inspect", "--type", "container", "--format", format, "--", name]).then(
+      (stdout) => stdout.trim(),
     );
-    return Promise.race([checks, aborted]).finally(() =>
-      signal.removeEventListener("abort", onAbort),
+  const imageId = (signal: AbortSignal, image: string) =>
+    docker(signal, ["image", "inspect", "--format", "{{.Id}}", "--", image]).then((stdout) =>
+      stdout.trim(),
     );
+
+  return {
+    async observeLive(target, signal) {
+      const failed = { containerSettings: false, restrictedNetwork: false, writeBoundaries: false };
+      if (!validTarget(target)) return failed;
+      const { container, proxy, network, proxyAddress } = target;
+
+      const settings = async () => {
+        const [stdout, proxyId, pinnedHarness, pinnedProxy, proxyArgs] = await Promise.all([
+          inspect(signal, container, SETTINGS_FORMAT),
+          inspect(signal, proxy, "{{.Image}}"),
+          imageId(signal, harnessImage),
+          imageId(signal, proxyImage),
+          inspect(signal, proxy, "{{json .Args}}"),
+        ]);
+        const [
+          root,
+          caps,
+          security,
+          pids,
+          memory,
+          cpu,
+          user,
+          command,
+          entrypoint,
+          label,
+          image,
+          privileged,
+          capAdd,
+          devices,
+          pidMode,
+          ipcMode,
+          mountCount,
+        ] = tuple(stdout);
+        return (
+          root === true &&
+          JSON.stringify(caps) === '["ALL"]' &&
+          Array.isArray(security) &&
+          security.some(
+            (option: unknown) =>
+              typeof option === "string" && /^no-new-privileges(?:[=:]true)?$/.test(option),
+          ) &&
+          pids === 512 &&
+          typeof memory === "number" &&
+          Number.isSafeInteger(memory) &&
+          memory > 0 &&
+          typeof cpu === "number" &&
+          Number.isSafeInteger(cpu) &&
+          cpu > 0 &&
+          typeof user === "string" &&
+          /^[1-9]\d*:[1-9]\d*$/.test(user) &&
+          JSON.stringify(command) === JSON.stringify(OPENHANDS_COMMAND) &&
+          emptyList(entrypoint) &&
+          mountCount === 2 &&
+          label === profile.harnessVersion &&
+          DIGEST.test(pinnedHarness) &&
+          image === pinnedHarness &&
+          DIGEST.test(pinnedProxy) &&
+          proxyId === pinnedProxy &&
+          privileged === false &&
+          emptyList(capAdd) &&
+          emptyList(devices) &&
+          pidMode === "" &&
+          (ipcMode === "" || ipcMode === "private" || ipcMode === "shareable") &&
+          allowedHost !== undefined &&
+          JSON.stringify(tuple(proxyArgs)) ===
+            JSON.stringify(["/proxy.mjs", proxyAddress, String(PROXY_PORT), allowedHost])
+        );
+      };
+      const restrictedNetwork = async () => {
+        const [internal, dns, networks] = await Promise.all([
+          docker(signal, ["network", "inspect", "--format", "{{.Internal}}", "--", network]),
+          inspect(signal, container, DNS_FORMAT),
+          inspect(signal, container, NETWORKS_FORMAT),
+        ]);
+        return (
+          internal.trim() === "true" &&
+          JSON.stringify(tuple(dns)) === '["127.0.0.1"]' &&
+          networks === network
+        );
+      };
+      const writes = async () =>
+        validMounts(await inspect(signal, container, MOUNTS_FORMAT), options.runnerClone) &&
+        (await docker(signal, ["exec", "--", container, "/bin/sh", "-c", WRITE_PROBE])).trim() ===
+          "";
+
+      return untilAbort(signal, failed, async () => {
+        const [containerSettings, networkRestricted, writeBoundaries] = await Promise.all([
+          settings().catch(() => false),
+          restrictedNetwork().catch(() => false),
+          writes().catch(() => false),
+        ]);
+        return { containerSettings, restrictedNetwork: networkRestricted, writeBoundaries };
+      });
+    },
+
+    async observeProxy(target, signal) {
+      if (!validTarget(target) || allowedHost === undefined) return false;
+      const { container, network, proxy, proxyAddress } = target;
+      const run = container.slice(0, -"-agent".length);
+      return untilAbort(signal, false, async () => {
+        const provider = await docker(signal, ["logs", "--", proxy]);
+        return (
+          provider.split(/\r?\n/).includes(PROXY_UPSTREAM_MARKER) &&
+          (
+            await docker(signal, [
+              "run",
+              "--rm",
+              "--pull",
+              "never",
+              "--name",
+              `${container}-qual-probe`,
+              "--label",
+              `${RUN_LABEL}=${run}`,
+              "--network",
+              network,
+              "--dns",
+              "127.0.0.1",
+              "--read-only",
+              "--cap-drop",
+              "ALL",
+              "--security-opt",
+              "no-new-privileges",
+              "--user",
+              "65534:65534",
+              "--pids-limit",
+              "64",
+              "--memory",
+              "128m",
+              "--entrypoint",
+              "node",
+              "--",
+              proxyImage,
+              "--input-type=module",
+              "-e",
+              EGRESS_PROBE,
+              "--",
+              proxyAddress,
+              String(PROXY_PORT),
+              allowedHost,
+            ])
+          ).trim() === "403 403 403"
+        );
+      });
+    },
   };
 }
