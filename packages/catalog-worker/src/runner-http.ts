@@ -1,18 +1,35 @@
 import type { JWTVerifyGetKey } from "jose";
-import { verifyAccess, validateAccessConfig, type AccessConfig } from "./access.js";
+import {
+  verifyAccessIdentity,
+  validateAccessConfig,
+  validateAccessJwtConfig,
+  type AccessConfig,
+} from "./access.js";
 import { json, readBytes } from "./http.js";
 import { RunnerFleetObject, parseRunnerConfig, MAX_RUNNER_BYTES } from "./runner-store.js";
 import { runnerAsset } from "./runner-ui.js";
 import { machineAsset, machinePaths } from "./machine-ui.js";
+import {
+  jobAttemptPath,
+  jobIdentityFrom,
+  jobAttemptResponse,
+  type JobEvidenceReader,
+} from "./runner-evidence.js";
+import type { MappingCatalogObject } from "./store.js";
 export interface RunnerBindings {
   RUNNER_FLEET: DurableObjectNamespace<RunnerFleetObject>;
+  JOB_EVIDENCE_READER?: JobEvidenceReader;
 }
-export interface RunnerEnv extends RunnerBindings, AccessConfig {}
+export interface RunnerEnv extends RunnerBindings, AccessConfig {
+  MAPPING_CATALOG?: DurableObjectNamespace<MappingCatalogObject>;
+  RUNNER_HEARTBEAT_BUDGET_SECONDS?: string;
+}
 export const runnerPaths = new Set([
   "/v1/admin/runners",
   "/v1/admin/runners/app.js",
   "/v1/admin/runners/style.css",
   "/v1/admin/runners/config",
+  jobAttemptPath,
   ...machinePaths,
 ]);
 export async function handleRunnerRequest(
@@ -24,8 +41,10 @@ export async function handleRunnerRequest(
   if (!runnerPaths.has(url.pathname)) return json({ error: "not_found" }, 404);
   if (request.method !== "GET" && !(url.pathname.endsWith("/config") && request.method === "PUT"))
     return json({ error: "method_not_allowed" }, 405);
+  const isJobAttempt = url.pathname === jobAttemptPath;
   try {
-    validateAccessConfig(env);
+    if (isJobAttempt) validateAccessJwtConfig(env);
+    else validateAccessConfig(env);
   } catch {
     return json({ error: "access_not_configured" }, 503);
   }
@@ -36,9 +55,16 @@ export async function handleRunnerRequest(
   if (!token || token.length > 16384) return json({ error: "unauthorized" }, 401);
   let principal: string;
   try {
-    principal = await verifyAccess(token, env, true, key);
+    const identity = await verifyAccessIdentity(token, env, true, key);
+    if (isJobAttempt && identity.kind !== "human") return json({ error: "unauthorized" }, 401);
+    principal = identity.principal;
   } catch {
     return json({ error: "unauthorized" }, 401);
+  }
+  if (isJobAttempt) {
+    const identity = jobIdentityFrom(url);
+    if (!identity) return json({ error: "invalid_job_identity" }, 400);
+    return jobAttemptResponse(identity, env);
   }
   if (machinePaths.has(url.pathname)) return machineAsset(url.pathname);
   if (!url.pathname.endsWith("/config")) return runnerAsset(url.pathname);

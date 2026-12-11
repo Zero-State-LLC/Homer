@@ -3,7 +3,11 @@ import { validateAccessConfig, verifyAccessIdentity } from "./access.js";
 import type { RunnerEnv } from "./runner-http.js";
 import { json, readBytes } from "./http.js";
 import { machineIdFrom } from "./machine.js";
-import { parseControllerBinding, parseLifecycleRequest } from "./runner-store.js";
+import {
+  parseControllerBinding,
+  parseHeartbeatBudgetMs,
+  parseLifecycleRequest,
+} from "./runner-store.js";
 
 /**
  * The admin side of the runner controller protocol: enrollment, observations
@@ -58,11 +62,7 @@ export async function handleEnrollmentRequest(
   if (!machineId) return json({ error: "invalid_machine" }, 400);
   if (!env.RUNNER_FLEET) return json({ error: "runner_fleet_unavailable" }, 503);
   const store = env.RUNNER_FLEET.get(env.RUNNER_FLEET.idFromName(env.CATALOG_NAME));
-  const raw = env.RUNNER_HEARTBEAT_BUDGET_SECONDS;
-  const budget =
-    raw && /^[1-9][0-9]*$/.test(raw) && Number.isSafeInteger(Number(raw)) && Number(raw) <= 86400
-      ? Number(raw) * 1000
-      : null;
+  const budget = parseHeartbeatBudgetMs(env.RUNNER_HEARTBEAT_BUDGET_SECONDS);
   try {
     if (request.method === "GET") {
       if (lifecycle) {

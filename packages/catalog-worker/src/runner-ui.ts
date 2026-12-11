@@ -1,6 +1,8 @@
 import { adminHeaders } from "./admin-headers.js";
+import type { GitHubProviderActor } from "@zs-home/github-sync";
+import type { JobAttemptDetail } from "./runner-evidence.js";
 const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Runner fleet | Homer</title><link rel="stylesheet" href="/v1/admin/runners/style.css"><script src="/v1/admin/runners/app.js" defer></script></head><body><main><nav><a href="/v1/admin/overview">Homer admin</a> · <a href="/v1/workspace/fleet">Machine fleet</a> · <a href="/v1/admin/machines">Machine fleet setup</a></nav><h1>Runner fleet</h1><p>Configure CI runners on the fleet's machines and request their desired mode. Machines themselves are added and described on the <a href="/v1/admin/machines">Machine fleet setup</a> page.</p><aside><strong>Host execution requires enrollment</strong><p>Desired configuration does not start or stop a runner. Observed status is unknown until fresh evidence is received. Machine-scoped controllers can report observations after enrollment. Native service adapters are not installed by this surface; maintenance must finish current work before stopping.</p></aside><p id="status" role="status" aria-live="polite">Loading configuration…</p><button id="reload" type="button">Read back configuration</button><section aria-labelledby="fleet-title"><h2 id="fleet-title">Runners</h2><div id="fleet"></div></section><section><h2 id="form-title">Add runner</h2><p id="add-hint" hidden>No configured machine is free for a runner. Add the machine on the <a href="/v1/admin/machines">Machine fleet setup</a> page first.</p><form id="machine-form"><fieldset id="fields" disabled><div class="fields"><div class="field"><label for="runner-machine">Machine</label><select id="runner-machine" name="machine"></select></div><div class="field"><label for="runner-runnerId">GitHub runner ID (optional)</label><input id="runner-runnerId" name="runnerId" type="number" min="1" step="1"></div><div class="field"><label for="runner-repository">Repository scope</label><input id="runner-repository" name="repository" required placeholder="Owner/repository" maxlength="140"></div><div class="field"><label for="runner-labels">Labels (comma separated)</label><input id="runner-labels" name="labels" maxlength="1299"></div><div class="field"><label for="runner-desiredState">Desired mode</label><select id="runner-desiredState" name="desiredState"><option value="enabled">Enabled</option><option value="maintenance">Maintenance</option></select></div></div><div class="actions"><button type="submit">Review request</button><button id="new" type="button">New runner</button></div></fieldset></form><p>A machine's alias, kind, operating system and architecture are edited on the <a href="/v1/admin/machines">Machine fleet setup</a> page.</p></section><section id="review" hidden><h2>Review desired configuration</h2><p id="review-text"></p><p>This only records a pending request. Host evidence is shown separately. Maintenance must wait for the current job to finish.</p><button id="save" type="button">Save desired configuration</button><button id="cancel" type="button">Cancel review</button></section><section id="lifecycle-review" aria-labelledby="lifecycle-title" hidden><h2 id="lifecycle-title" tabindex="-1">Review machine operation</h2><p id="lifecycle-review-text"></p><form id="lifecycle-form"><fieldset id="enrollment-fields" hidden><legend>Preprovisioned controller identity</legend><p>Install and qualify the local controller service separately. Provision a dedicated Cloudflare Access identity and keep its secrets outside job accounts. This surface does not install software, issue credentials or start a host.</p><div class="field"><label for="enrollment-digest">Controller principal SHA256</label><input id="enrollment-digest" pattern="[a-f0-9]{64}" maxlength="64" autocomplete="off"></div><div class="field"><label for="enrollment-evidence">Nonsecret enrollment evidence reference</label><input id="enrollment-evidence" maxlength="256" autocomplete="off"></div><p>Never enter tokens, passwords, keys or secret URLs.</p></fieldset><div class="actions"><button id="lifecycle-confirm" type="submit">Confirm machine operation</button><button id="lifecycle-cancel" type="button">Cancel machine operation</button></div></form></section></main></body></html>`;
-const css = `:root{font-family:system-ui,sans-serif;color:#172c3a;background:#f3f6f7}body{margin:0}main{max-width:960px;margin:auto;padding:24px}h1{font-size:2.3rem}section,aside{background:white;border:1px solid #ccd7dc;border-radius:12px;padding:20px;margin:20px 0}aside{border-left:5px solid #ac6818}a{color:#075b78}fieldset{border:0;padding:0;margin:0;min-width:0}.fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.field{display:flex;flex-direction:column;gap:6px}label{font-weight:600}input,select,button{font:inherit;border:1px solid #8b9fa9;border-radius:6px;padding:10px;box-sizing:border-box;min-width:0}button{cursor:pointer;background:#075b78;color:white}button:disabled{opacity:.5;cursor:default}.actions{display:flex;gap:12px;flex-wrap:wrap;margin-top:20px}.machine{border-bottom:1px solid #ccd7dc;padding:14px 0;overflow-wrap:anywhere}.machine p{margin:8px 0}#status{overflow-wrap:anywhere}#lifecycle-review-text{white-space:pre-wrap;overflow-wrap:anywhere}.lifecycle-status{white-space:pre-wrap}#review-text{white-space:pre-wrap;overflow-wrap:anywhere}:focus-visible{outline:3px solid #c47008;outline-offset:3px}@media(max-width:600px){main{padding:14px}.fields{grid-template-columns:1fr}section,aside{padding:16px}h1{font-size:1.8rem}}`;
+const css = `:root{font-family:system-ui,sans-serif;color:#172c3a;background:#f3f6f7}body{margin:0}main{max-width:960px;margin:auto;padding:24px}h1{font-size:2.3rem}section,aside{background:white;border:1px solid #ccd7dc;border-radius:12px;padding:20px;margin:20px 0}aside{border-left:5px solid #ac6818}a{color:#075b78}fieldset{border:0;padding:0;margin:0;min-width:0}.fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.field{display:flex;flex-direction:column;gap:6px}label{font-weight:600}input,select,button{font:inherit;border:1px solid #8b9fa9;border-radius:6px;padding:10px;box-sizing:border-box;min-width:0}button{cursor:pointer;background:#075b78;color:white}button:disabled{opacity:.5;cursor:default}.actions{display:flex;gap:12px;flex-wrap:wrap;margin-top:20px}.machine{border-bottom:1px solid #ccd7dc;padding:14px 0;overflow-wrap:anywhere}.machine p{margin:8px 0}#status{overflow-wrap:anywhere}#lifecycle-review-text{white-space:pre-wrap;overflow-wrap:anywhere}.lifecycle-status{white-space:pre-wrap}#review-text{white-space:pre-wrap;overflow-wrap:anywhere}:focus-visible{outline:3px solid #c47008;outline-offset:3px}@media(max-width:600px){main{padding:14px}.fields{grid-template-columns:1fr}section,aside{padding:16px}h1{font-size:1.8rem}}.job-attempt{overflow-wrap:anywhere}.job-attempt dt{font-weight:600}.job-attempt dd{margin:0 0 10px}`;
 const js = `
 const $=id=>document.getElementById(id),form=$('machine-form'),fields=$('fields');
 let current=null,pending=null,uncertain=null,busy=false;
@@ -48,4 +50,98 @@ export function runnerAsset(path: string): Response {
     return new Response(js, { headers: adminHeaders("text/javascript") });
   if (path.endsWith("/style.css")) return new Response(css, { headers: adminHeaders("text/css") });
   return new Response(html, { headers: adminHeaders() });
+}
+
+const escape = (value: string) =>
+  value.replace(
+    /[&<>"']/g,
+    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!,
+  );
+
+function evidenceField(label: string, value: string | number | null | undefined): string {
+  return `<dt>${label}</dt><dd>${escape(String(value ?? "Unknown"))}</dd>`;
+}
+
+function sourceActor(actor: GitHubProviderActor | null | undefined): string | null {
+  return actor ? `${actor.login} (${actor.id})` : null;
+}
+
+export function jobAttemptPage(detail: JobAttemptDetail): Response {
+  const { identity, observation, receipts, conflicts, historyTruncated, currentRunner } = detail;
+  const host = currentRunner?.host;
+  const operator = currentRunner?.operator;
+  const phases = { queued: "Queued", in_progress: "In progress", completed: "Completed" };
+  const attempt = observation?.runAttempt;
+  const receiptList = receipts
+    .map(
+      (receipt) =>
+        `<li><code>${escape(receipt.evidenceKey)}</code><dl>
+      ${evidenceField("Delivery ID", receipt.deliveryId)}
+      ${evidenceField("Sequence", receipt.sequence)}
+      ${evidenceField("Received at", receipt.receivedAt)}
+      ${evidenceField("Payload SHA-256", receipt.payloadSha256)}
+    </dl></li>`,
+    )
+    .join("");
+  const source = observation
+    ? `<p><a href="${escape(observation.evidenceUrl)}">Open GitHub job evidence</a></p>`
+    : "";
+  const notices = conflicts.map((conflict) => `<li><code>${escape(conflict)}</code></li>`).join("");
+  return new Response(
+    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Job Attempt evidence | Homer</title><link rel="stylesheet" href="/v1/admin/runners/style.css"></head><body><main class="job-attempt">
+    <nav><a href="/v1/admin/runners">Runner fleet</a></nav>
+    <h1>Job Attempt evidence</h1>
+    <section aria-labelledby="job-work"><h2 id="job-work">Work</h2><dl>
+      ${evidenceField("Repository", observation?.repository)}
+      ${evidenceField("Repository ID", identity.repositoryId)}
+      ${evidenceField("Workflow run ID", identity.workflowRunId)}
+      ${evidenceField("Workflow ID", observation?.workflowId)}
+      ${evidenceField("Job ID", identity.jobId)}
+      ${evidenceField("Job", observation?.jobName)}
+      ${evidenceField("Run attempt", attempt ? `Reported attempt ${attempt} (unconfirmed)` : null)}
+      ${evidenceField("GitHub job state", observation && phases[observation.status])}
+      ${evidenceField("Conclusion", observation?.conclusion)}
+      ${evidenceField("Commit SHA", observation?.headSha)}
+      ${evidenceField("Branch", null)}
+      ${evidenceField("Pull requests", null)}
+      ${evidenceField("GitHub Runner ID", observation?.runnerId)}
+      ${evidenceField("Original GitHub actor", sourceActor(observation?.originalActor))}
+      ${evidenceField("Triggering GitHub actor", sourceActor(observation?.triggeringActor))}
+      ${evidenceField("Homer Attribution", "Unattributed")}
+      ${evidenceField("Created at", observation?.createdAt)}
+      ${evidenceField("Started at", observation?.startedAt)}
+      ${evidenceField("Completed at", observation?.completedAt)}
+      ${evidenceField("GitHub observation collected at", observation?.provenance.collectedAt)}
+      ${evidenceField("GitHub Source Freshness", null)}
+    </dl>${source}${notices ? `<ul>${notices}</ul>` : ""}</section>
+    <section aria-labelledby="job-operations"><h2 id="job-operations">Operations</h2>
+      <dl>
+        ${evidenceField("Current Runner configuration", currentRunner && `${currentRunner.alias} (${currentRunner.machineId})`)}
+        ${evidenceField("Runner configuration revision", currentRunner?.configRevision)}
+        ${evidenceField("Machine that ran the job", null)}
+        ${evidenceField("Desired mode", currentRunner?.desiredState)}
+      </dl>
+      <h3>Host report</h3><dl>
+        ${evidenceField("Host report freshness", host ? currentRunner?.hostFreshness : null)}
+        ${evidenceField("Host-reported listener", host?.report.listener)}
+        ${evidenceField("Host-reported job", host?.report.job)}
+        ${evidenceField("Host accepts jobs", host?.report.acceptingJobs == null ? null : host.report.acceptingJobs ? "Yes" : "No")}
+        ${evidenceField("Controller principal digest", host?.principalDigest)}
+        ${evidenceField("Host operation ID", host?.report.operationId)}
+        ${evidenceField("Host report observed at", host?.report.observedAt)}
+        ${evidenceField("Host report ID", host?.receipt.reportId)}
+        ${evidenceField("Host receipt received at", host?.receipt.receivedAt)}
+      </dl>
+      <h3>Latest lifecycle request</h3><dl>
+        ${evidenceField("Operator request", operator?.action)}
+        ${evidenceField("Operator requester digest", operator?.operatorDigest)}
+        ${evidenceField("Requested at", operator?.requestedAt)}
+      </dl>
+    </section>
+    <section aria-labelledby="job-receipts"><h2 id="job-receipts">Delivery receipts</h2>
+      ${historyTruncated ? "<p>Showing the first 200 receipts. Job state is Unknown.</p>" : ""}
+      ${receiptList ? `<ol>${receiptList}</ol>` : "<p>No delivery receipts.</p>"}
+    </section></main></body></html>`,
+    { headers: adminHeaders() },
+  );
 }

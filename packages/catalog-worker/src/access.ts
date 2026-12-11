@@ -13,6 +13,8 @@ export interface AccessConfig {
   ACCESS_ADMIN_AUD: string;
   CATALOG_NAME: string;
 }
+type AccessJwtConfig = Omit<AccessConfig, "CATALOG_NAME">;
+
 export interface Identity {
   principal: string;
   kind: "human" | "workload";
@@ -23,15 +25,19 @@ const resolvers = new Map<string, JWTVerifyGetKey>();
 export function validAccessIssuer(issuer: string | undefined): boolean {
   return ISSUER.test(issuer ?? "");
 }
-export function validateAccessConfig(config: AccessConfig): void {
+export function validateAccessJwtConfig(config: AccessJwtConfig): void {
   if (
     !validAccessIssuer(config.ACCESS_ISSUER) ||
     !config.ACCESS_READ_AUD?.trim() ||
     !config.ACCESS_ADMIN_AUD?.trim() ||
-    config.ACCESS_READ_AUD === config.ACCESS_ADMIN_AUD ||
-    !config.CATALOG_NAME?.trim()
+    config.ACCESS_READ_AUD === config.ACCESS_ADMIN_AUD
   )
     throw new Error("access_not_configured");
+}
+
+export function validateAccessConfig(config: AccessConfig): void {
+  validateAccessJwtConfig(config);
+  if (!config.CATALOG_NAME?.trim()) throw new Error("access_not_configured");
 }
 
 function resolverFor(issuer: string, key?: JWTVerifyGetKey): JWTVerifyGetKey {
@@ -69,11 +75,11 @@ async function identityOf(payload: JWTPayload, issuer: string): Promise<Identity
 /** A person or agent: with `admin`, the admin audience only; otherwise the read or the admin audience. */
 export async function verifyAccessIdentity(
   token: string,
-  config: AccessConfig,
+  config: AccessJwtConfig,
   admin: boolean,
   key?: JWTVerifyGetKey,
 ): Promise<Identity> {
-  validateAccessConfig(config);
+  validateAccessJwtConfig(config);
   const { payload } = await jwtVerify(token, resolverFor(config.ACCESS_ISSUER, key), {
     issuer: config.ACCESS_ISSUER,
     audience: admin ? config.ACCESS_ADMIN_AUD : [config.ACCESS_READ_AUD, config.ACCESS_ADMIN_AUD],
@@ -115,5 +121,6 @@ export async function verifyAccess(
   admin: boolean,
   key?: JWTVerifyGetKey,
 ): Promise<string> {
+  validateAccessConfig(config);
   return (await verifyAccessIdentity(token, config, admin, key)).principal;
 }
