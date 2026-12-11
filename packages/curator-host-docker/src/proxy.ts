@@ -5,6 +5,7 @@
 
 /** The proxy port on the internal network. */
 export const PROXY_PORT = 3128;
+export const PROXY_UPSTREAM_MARKER = "homer-curator-provider-response";
 
 /**
  * An HTTPS CONNECT proxy that allows only exact host names on port 443. Arguments: listen
@@ -15,6 +16,7 @@ import net from "node:net";
 
 const [listenHost, portText, ...hosts] = process.argv.slice(2);
 const allowed = new Set(hosts.map((host) => host.toLowerCase()));
+let observedUpstream = false;
 const server = http.createServer((request, response) => {
   response.writeHead(403).end();
 });
@@ -30,6 +32,10 @@ server.on("connect", (request, socket, head) => {
     if (head.length > 0) upstream.write(head);
     upstream.pipe(socket);
     socket.pipe(upstream);
+  });
+  upstream.once("data", () => {
+    if (!observedUpstream) console.log("${PROXY_UPSTREAM_MARKER}");
+    observedUpstream = true;
   });
   upstream.on("error", () => socket.destroy());
   socket.on("error", () => upstream.destroy());

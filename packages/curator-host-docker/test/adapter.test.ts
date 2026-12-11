@@ -4,7 +4,7 @@ import {
   decidePermission,
   type SessionSpec,
 } from "@zs-home/curator-runner";
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
@@ -222,7 +222,12 @@ describe("the Docker host adapter", () => {
       decide: (request) =>
         decidePermission(request, { workspace: "/workspace", inputs: "/inputs" }),
     };
-    expect(await adapter.runSession(spec)).toEqual({ outcome: "completed", report: "Report" });
+    const previousUmask = process.umask(0o077);
+    try {
+      expect(await adapter.runSession(spec)).toEqual({ outcome: "completed", report: "Report" });
+    } finally {
+      process.umask(previousUmask);
+    }
 
     const docker = fake.calls.filter((c) => c.command === "docker");
     const network = docker.find((c) => c.args[0] === "network" && c.args[1] === "create");
@@ -259,6 +264,11 @@ describe("the Docker host adapter", () => {
 
     // The credential the container was given is caught if the agent copies it into a file.
     const [runDir] = await readdir(dirs.workRoot);
+    const runPath = join(dirs.workRoot, runDir ?? "");
+    expect((await lstat(runPath)).mode & 0o777).toBe(0o700);
+    for (const helper of ["proxy.mjs", "probe.mjs"]) {
+      expect((await lstat(join(runPath, helper))).mode & 0o777).toBe(0o444);
+    }
     await writeFile(join(dirs.workRoot, runDir ?? "", "work", "CONTEXT.md"), "cf-test-value\n");
     expect(await adapter.listChanges(workspace)).toMatchObject([
       { path: "CONTEXT.md", containsSecret: true },

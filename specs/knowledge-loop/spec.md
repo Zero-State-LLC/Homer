@@ -115,19 +115,27 @@ Status: Proposed amendment — awaiting Danny's explicit acceptance and WSL2 Doc
 | --- | --- | --- |
 | `openhands` | `openhands acp` | `anthropic`, `openai`, `cloudflare` |
 
-`local` is reserved for a future GPU host with a compatible host adapter.
-[`HARNESS_PROVIDERS`](../../packages/curator-runner/src/index.ts) has no
-`openhands` entry at this revision, and the current `curator-host-docker`
-adapter rejects `local`, including on GPU hosts. WSL2 qualification covers one
-selected cloud model provider and model per Curator Profile.
+`local` is reserved for a future GPU host with a compatible Host Adapter.
+[`HARNESS_PROVIDERS`](../../packages/curator-runner/src/index.ts) registers
+`openhands` for local dry-run Qualification with the listed providers. The
+current Host Adapter rejects `local`. WSL2 Qualification covers one selected
+Model Provider and model per Curator Profile.
 
 The pinned, version-labeled image must speak ACP protocol version 1 over stdio
-and run within the [Docker host adapter](#docker-host-adapter) boundary. The
+and run within the [Host Adapter](#docker-host-adapter) boundary. The
 dry run sets the adapter's `fetch` option to `false` against a local
 fixture-only clone, so `exportTree()` never fetches the live `origin/main`. Use
 the [OpenHands qualification runbook](../../docs/deployment/openhands-qualification.md)
-for the local-only dry run and receipt. Only a passing receipt for that Curator
-Profile and Danny's explicit acceptance make it eligible for a switch.
+for the local-only dry run and receipt. Only the selected Model Provider may
+receive fixture data. Disable pushing for both fixtures and record the
+positive and controlled negative evidence in the local receipt. Inspect the
+Harness container before prompting and observe Model Provider traffic after the
+turn. Run the negative fixture only after the positive container, egress, and
+write-boundary checks and cleanup pass. Its seeded out-of-allowlist change must
+be refused and its requested edit under the read-only inputs mount must leave
+the probe file absent. Only a passing WSL2 Qualification receipt for that exact
+Curator Profile and Danny's explicit acceptance make it eligible for production
+activation.
 
 ### Model provider catalog
 

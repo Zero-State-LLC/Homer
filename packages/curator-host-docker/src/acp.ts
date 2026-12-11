@@ -32,6 +32,7 @@ export interface TurnOptions {
   readonly decide: (request: unknown) => PermissionResponse;
   readonly timeoutMs: number;
   readonly clientVersion: string;
+  readonly onSessionReady?: () => Promise<void>;
   /** Test seam; defaults to the real timers. */
   readonly timers?: Timers;
 }
@@ -194,6 +195,10 @@ class AcpConnection {
 
   private agentRequest(id: string | number, method: string, params: unknown): void {
     if (method === "session/request_permission") {
+      if (this.sessionId === null || !isRecord(params) || params.sessionId !== this.sessionId) {
+        this.respond(id, { error: { code: -32602, message: "Invalid permission session" } });
+        return;
+      }
       this.respond(id, { result: this.decide(params) });
       return;
     }
@@ -235,6 +240,10 @@ export async function runAcpTurn(
     const session = await connection.request("session/new", { cwd: options.cwd, mcpServers: [] });
     if (!isRecord(session) || typeof session.sessionId !== "string") return "failed";
     connection.setSession(session.sessionId);
+    if (options.onSessionReady !== undefined) {
+      await Promise.race([options.onSessionReady(), deadline]);
+      if (timedOut) return "timed_out";
+    }
     prompting = true;
     const prompt = connection.request("session/prompt", {
       sessionId: session.sessionId,

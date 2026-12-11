@@ -12,7 +12,8 @@ import type {
   WorkspaceHandle,
 } from "@zs-home/curator-runner";
 import { randomBytes } from "node:crypto";
-import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { chmod, lstat, mkdir, mkdtemp, open, readdir, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { lineSplitter, runAcpTurn, type AcpTransport } from "./acp.js";
 import { nodeProcesses, type Processes } from "./processes.js";
@@ -26,10 +27,29 @@ export const RUN_LABEL = "homer.curator.run";
 export const WORKSPACE_PATH = "/workspace";
 export const INPUTS_PATH = "/inputs";
 
+export const OPENHANDS_COMMAND = ["openhands", "acp"] as const;
+
+export interface ExportedWorkspace extends WorkspaceHandle {
+  readonly exportedCommitSha: string;
+}
+
+export interface DockerSessionTarget {
+  readonly container: string;
+  readonly network: string;
+  readonly proxy: string;
+  readonly proxyAddress: string;
+}
+
+interface SessionHooks {
+  readonly prepareWork?: (work: string) => Promise<void>;
+  readonly observeLive?: (target: DockerSessionTarget) => Promise<void>;
+  readonly observeProxy?: (target: DockerSessionTarget) => Promise<void>;
+}
+
 export interface HarnessImage {
   /** Pinned by digest: `name@sha256:<64 hex>`. */
   readonly image: string;
-  /** The command that speaks ACP on standard input and output. */
+  /** ACP command for the image. OpenHands always uses `openhands acp`. */
   readonly command: readonly string[];
 }
 
@@ -68,6 +88,8 @@ export interface DockerHostConfig {
   readonly cpus?: string;
   /** Fetch `origin/main` before each export. Default true. */
   readonly fetch?: boolean;
+  /** Require this exact commit at origin/main. Only supported with fetch disabled. */
+  readonly expectedCommitSha?: string;
   readonly gpu?: HostDescription["gpu"];
   readonly clientVersion?: string;
 }
@@ -82,6 +104,7 @@ interface Run {
 }
 
 const DIGEST = /^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$/;
+const COMMIT_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const CREDENTIAL = /^[A-Z][A-Z0-9_]*$/;
 const OP_REFERENCE = /^op:\/\/[^\r\n\0]+$/;
 const ACCOUNT_ID = /^[0-9a-f]{32}$/;
@@ -151,9 +174,19 @@ export class DockerHostAdapter implements HostAdapter {
   private readonly config: DockerHostConfig;
   private readonly processes: Processes;
 
-  constructor(config: DockerHostConfig, processes: Processes = nodeProcesses) {
+  constructor(
+    config: DockerHostConfig,
+    processes: Processes = nodeProcesses,
+    private readonly hooks: SessionHooks = {},
+  ) {
     this.config = config;
     this.processes = processes;
+    if (
+      config.expectedCommitSha !== undefined &&
+      (config.fetch !== false || !COMMIT_SHA.test(config.expectedCommitSha))
+    ) {
+      throw new TypeError("expectedCommitSha requires a full Git SHA and fetch: false.");
+    }
     requireLinuxPath("runnerClone", config.runnerClone);
     requireLinuxPath("workRoot", config.workRoot);
     if (config.secretsDir !== undefined) requireLinuxPath("secretsDir", config.secretsDir);
@@ -184,7 +217,7 @@ export class DockerHostAdapter implements HostAdapter {
   }
 
   private docker(args: readonly string[]) {
-    return this.processes.run("docker", args);
+    return this.processes.run("docker", args, { timeoutMs: 30_000 });
   }
 
   private async mustDocker(args: readonly string[]): Promise<string> {
@@ -194,13 +227,22 @@ export class DockerHostAdapter implements HostAdapter {
   }
 
   private async git(args: readonly string[]): Promise<string> {
-    const result = await this.processes.run("git", [
-      "-C",
-      this.config.runnerClone,
-      "-c",
-      "core.hooksPath=/dev/null",
-      ...args,
-    ]);
+    const result = await this.processes.run(
+      "git",
+      ["-C", this.config.runnerClone, "-c", "core.hooksPath=/dev/null", ...args],
+      this.config.fetch === false
+        ? {
+            env: {
+              GIT_ALLOW_PROTOCOL: "",
+              GIT_NO_LAZY_FETCH: "1",
+              GIT_NO_REPLACE_OBJECTS: "1",
+              GIT_TERMINAL_PROMPT: "0",
+              GIT_CONFIG_NOSYSTEM: "1",
+              GIT_CONFIG_GLOBAL: "/dev/null",
+            },
+          }
+        : undefined,
+    );
     if (result.code !== 0) throw new Error(`git ${args[0] ?? ""} failed`);
     return result.stdout.trim();
   }
@@ -219,7 +261,13 @@ export class DockerHostAdapter implements HostAdapter {
     );
     let container: HostDescription["container"] = null;
     if (version !== null && version.code === 0) {
-      const proxy = await this.docker(["image", "inspect", this.config.proxyImage]);
+      const proxy = await this.docker([
+        "image",
+        "inspect",
+        "--format",
+        "{{.Id}}",
+        this.config.proxyImage,
+      ]);
       container = { runtime: `docker ${version.stdout.trim()}`, egressAllowlist: proxy.code === 0 };
     }
     const harnesses: Record<string, string> = {};
@@ -261,14 +309,23 @@ export class DockerHostAdapter implements HostAdapter {
     };
   }
 
-  async exportTree(): Promise<WorkspaceHandle> {
+  async resolveExportCommit(): Promise<string> {
+    const sha = await this.git(["rev-parse", "--verify", "origin/main^{commit}"]);
+    if (!COMMIT_SHA.test(sha)) throw new Error("bad commit");
+    if (this.config.expectedCommitSha !== undefined && sha !== this.config.expectedCommitSha) {
+      throw new Error("fixture commit does not match expectedCommitSha");
+    }
+    return sha;
+  }
+
+  async exportTree(): Promise<ExportedWorkspace> {
     const dir = await mkdtemp(join(this.config.workRoot, "run-"));
     try {
+      await chmod(dir, 0o700);
       if (this.config.fetch ?? true) {
         await this.git(["fetch", "--quiet", "--no-tags", "origin", "main"]);
       }
-      const sha = await this.git(["rev-parse", "--verify", "origin/main^{commit}"]);
-      if (!/^[0-9a-f]{40,64}$/.test(sha)) throw new Error("bad commit");
+      const sha = await this.resolveExportCommit();
       const archive = join(dir, "main.tar");
       await this.git(["archive", "--format=tar", "-o", archive, sha]);
       const base = join(dir, "base");
@@ -286,9 +343,10 @@ export class DockerHostAdapter implements HostAdapter {
         if (tar.code !== 0) throw new Error("tar failed");
       }
       await rm(archive);
+      await this.hooks.prepareWork?.(work);
       const id = randomBytes(6).toString("hex");
       this.runs.set(id, { dir, base, work, name: `homer-curator-${id}`, secrets: [] });
-      return { id, root: WORKSPACE_PATH, inputsRoot: INPUTS_PATH };
+      return { id, root: WORKSPACE_PATH, inputsRoot: INPUTS_PATH, exportedCommitSha: sha };
     } catch (error) {
       await makeRemovable(dir);
       await rm(dir, { recursive: true, force: true });
@@ -315,9 +373,19 @@ export class DockerHostAdapter implements HostAdapter {
     if (Object.hasOwn(onePassword, name)) return this.onePasswordRead(onePassword[name] ?? "");
     const dir = this.config.secretsDir;
     if (dir === undefined) throw new Error("credential not configured");
-    const path = join(dir, name);
-    if (!(await lstat(path)).isFile()) throw new Error("credential is not a regular file");
-    return singleLine(await readFile(path, "utf8"));
+    const file = await open(
+      join(dir, name),
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    try {
+      const stats = await file.stat();
+      if (!stats.isFile() || stats.uid !== process.getuid?.() || (stats.mode & 0o077) !== 0) {
+        throw new Error("credential file must be private and owner-owned");
+      }
+      return singleLine(await file.readFile("utf8"));
+    } finally {
+      await file.close();
+    }
   }
 
   private async cloudflareAccountId(): Promise<string | null> {
@@ -334,6 +402,8 @@ export class DockerHostAdapter implements HostAdapter {
     const probeScript = join(run.dir, "probe.mjs");
     await writeFile(proxyScript, PROXY_SCRIPT, { mode: 0o444 });
     await writeFile(probeScript, PROBE_SCRIPT, { mode: 0o444 });
+    await chmod(proxyScript, 0o444);
+    await chmod(probeScript, 0o444);
     const locked = [
       "--read-only",
       "--cap-drop",
@@ -368,8 +438,9 @@ export class DockerHostAdapter implements HostAdapter {
       ...locked,
       "--mount",
       `type=bind,src=${proxyScript},dst=/proxy.mjs,readonly`,
-      this.config.proxyImage,
+      "--entrypoint",
       "node",
+      this.config.proxyImage,
       "/proxy.mjs",
       this.proxyAddress,
       String(PROXY_PORT),
@@ -469,6 +540,7 @@ export class DockerHostAdapter implements HostAdapter {
       "ALL",
       "--security-opt",
       "no-new-privileges",
+      "--ipc=private",
       "--pids-limit",
       "512",
       "--memory",
@@ -484,7 +556,7 @@ export class DockerHostAdapter implements HostAdapter {
       "--workdir",
       WORKSPACE_PATH,
       harness.image,
-      ...harness.command,
+      ...(spec.profile.harness === "openhands" ? OPENHANDS_COMMAND : harness.command),
     ];
     const child = this.processes.start("docker", args, { env: secrets });
     let closeListener: () => void = () => undefined;
@@ -496,18 +568,33 @@ export class DockerHostAdapter implements HostAdapter {
         void child.exited.then(() => listener());
       },
     };
-    const result = await runAcpTurn(transport, {
-      cwd: WORKSPACE_PATH,
-      prompt: curatorPrompt(spec),
-      decide: spec.decide,
-      timeoutMs: spec.maxDurationMs,
-      clientVersion: this.config.clientVersion ?? "0.0.0",
-    }).catch((): SessionResult => ({ outcome: "failed", report: null }));
-    // The core checks the folder next, so the agent must be gone first.
-    child.endInput();
-    await this.docker(["rm", "-f", agent]).catch(() => null);
-    child.kill();
-    await child.exited;
+    const target = {
+      container: agent,
+      network: `${run.name}-net`,
+      proxy: `${run.name}-proxy`,
+      proxyAddress: this.proxyAddress,
+    };
+    const { observeLive, observeProxy } = this.hooks;
+    let result: SessionResult;
+    try {
+      result = await runAcpTurn(transport, {
+        cwd: WORKSPACE_PATH,
+        prompt: curatorPrompt(spec),
+        decide: spec.decide,
+        timeoutMs: spec.maxDurationMs,
+        clientVersion: this.config.clientVersion ?? "0.0.0",
+        ...(observeLive && { onSessionReady: () => observeLive(target) }),
+      }).catch((): SessionResult => ({ outcome: "failed", report: null }));
+      if (result.outcome === "completed") {
+        await observeProxy?.(target).catch(() => undefined);
+      }
+    } finally {
+      // The core checks the folder next, so the agent must be gone first.
+      child.endInput();
+      await this.docker(["rm", "-f", agent]).catch(() => null);
+      child.kill();
+      await child.exited;
+    }
     const left = await this.mustDocker(["ps", "-a", "-q", "--filter", `name=^${agent}$`]);
     if (left !== "") throw new Error("agent container still present");
     return result;
@@ -526,7 +613,7 @@ export class DockerHostAdapter implements HostAdapter {
   async cleanup(workspace: WorkspaceHandle): Promise<void> {
     const run = this.runs.get(workspace.id);
     if (run === undefined) return;
-    for (const suffix of ["agent", "probe", "proxy"]) {
+    for (const suffix of ["agent", "agent-qual-probe", "probe", "proxy"]) {
       await this.docker(["rm", "-f", `${run.name}-${suffix}`]).catch(() => null);
     }
     await this.docker(["network", "rm", `${run.name}-net`]).catch(() => null);
@@ -537,11 +624,22 @@ export class DockerHostAdapter implements HostAdapter {
       "--filter",
       `label=${RUN_LABEL}=${run.name}`,
     ]);
-    const network = await this.docker(["network", "inspect", `${run.name}-net`]);
+    const network = await this.docker([
+      "network",
+      "ls",
+      "-q",
+      "--filter",
+      `label=${RUN_LABEL}=${run.name}`,
+    ]);
     await makeRemovable(run.dir);
     await rm(run.dir, { recursive: true, force: true });
     this.runs.delete(workspace.id);
-    if (leftover.code !== 0 || leftover.stdout.trim() !== "" || network.code === 0) {
+    if (
+      leftover.code !== 0 ||
+      leftover.stdout.trim() !== "" ||
+      network.code !== 0 ||
+      network.stdout.trim() !== ""
+    ) {
       throw new Error("run containers or network left behind");
     }
   }

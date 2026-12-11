@@ -1,6 +1,7 @@
 import { validateActivityEvent } from "@zs-home/shared-contracts";
 import { describe, expect, test } from "vitest";
 import {
+  PROVIDERS,
   checkChanges,
   curatorBranch,
   decidePermission,
@@ -14,6 +15,7 @@ import {
   type GatheredFlag,
   type HostAdapter,
   type HostDescription,
+  type HarnessId,
   type PublishRequest,
   type PublishedRun,
   type PullRequest,
@@ -113,6 +115,32 @@ describe("compatibility", () => {
       { need: "harness_unknown", harness: "unknown" },
       { need: "harness_version", harness: "unknown", expected: "1", actual: null },
     ]);
+  });
+
+  const openhands: HarnessId = "openhands";
+  const openHandsHost = { ...host, harnesses: { openhands: "1.0.0" } };
+
+  test.each(["anthropic", "openai", "cloudflare"] as const)(
+    "OpenHands supports %s with its credential",
+    (provider) => {
+      const candidate = { ...profile, harness: openhands, harnessVersion: "1.0.0", provider };
+      const credential = PROVIDERS[provider].credential ?? "";
+      expect(unmetNeeds(candidate, { ...openHandsHost, credentials: [credential] })).toEqual([]);
+      expect(unmetNeeds(candidate, { ...openHandsHost, credentials: [] })).toEqual([
+        { need: "credential", name: credential },
+      ]);
+    },
+  );
+
+  test.each(["local", "xai"] as const)("OpenHands rejects %s", (provider) => {
+    const candidate = { ...profile, harness: openhands, harnessVersion: "1.0.0", provider };
+    expect(
+      unmetNeeds(candidate, {
+        ...openHandsHost,
+        credentials: ["XAI_API_KEY"],
+        localEndpoints: [{ url: "http://127.0.0.1:8080", models: [profile.model] }],
+      }),
+    ).toEqual([{ need: "provider_unsupported", harness: "openhands", provider }]);
   });
 
   test("a local model needs a loopback endpoint serving that model", () => {
