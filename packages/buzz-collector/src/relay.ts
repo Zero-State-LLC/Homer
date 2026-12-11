@@ -124,6 +124,12 @@ export function relayClient(key: string, info: RelayInfo, send: Transport) {
     return data as unknown[];
   }
   return {
+    async ownProfile() {
+      const author = bytesToHex(schnorr.getPublicKey(secret));
+      const rows = await query({ kinds: [0], authors: [author] }, 2);
+      if (rows.length !== 1) throw new Error("ambiguous_profile");
+      return rows[0];
+    },
     async metadata(channel: string) {
       const rows = await query(
         { kinds: [CHANNEL_METADATA_KIND], "#d": [channel], authors: [info.self] },

@@ -1,3 +1,4 @@
+export { buzzActor, verifyOwnerProfile, DANNY, BOOF } from "./identity.js";
 export { collectBuzzChannel, type BuzzChannelRun } from "./collection.js";
 export {
   CHANNEL_MESSAGE_KIND,
