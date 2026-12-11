@@ -2,10 +2,12 @@ import { env } from "cloudflare:workers";
 import { abortAllDurableObjects } from "cloudflare:test";
 import { beforeAll, expect, it } from "vitest";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWTVerifyGetKey } from "jose";
+import { verifyAccess } from "../src/access.js";
 import { handleRunnerRequest, type RunnerEnv } from "../src/runner-http.js";
 let key: JWTVerifyGetKey;
 let admin: string;
 let read: string;
+let workload: string;
 const config = {
   ACCESS_ISSUER: "https://synthetic.cloudflareaccess.com",
   ACCESS_ADMIN_AUD: "admin",
@@ -15,8 +17,8 @@ const config = {
 beforeAll(async () => {
   const keys = await generateKeyPair("RS256");
   key = createLocalJWKSet({ keys: [{ ...(await exportJWK(keys.publicKey)), kid: "test" }] });
-  const token = (aud: string) =>
-    new SignJWT({ type: "app", sub: "operator" })
+  const token = (aud: string, sub = "operator") =>
+    new SignJWT({ type: "app", sub, ...(sub ? {} : { common_name: "fixture.access" }) })
       .setIssuer(config.ACCESS_ISSUER)
       .setAudience(aud)
       .setIssuedAt()
@@ -25,6 +27,7 @@ beforeAll(async () => {
       .sign(keys.privateKey);
   admin = await token("admin");
   read = await token("read");
+  workload = await token("admin", "");
 });
 const machine = {
   id: "pc-one",
@@ -74,7 +77,25 @@ it("saves desired configuration and reads it after restart without claiming obse
   expect(body.requestStatus).toBe("pending");
   expect(body.audit.previousRevision).toBe(0);
   expect(body.audit.operatorDigest).toMatch(/^[a-f0-9]{64}$/);
+  expect(body.audit.operatorDigest).toBe(await verifyAccess(admin, e, true, key));
   expect(Number.isNaN(Date.parse(body.audit.requestedAt))).toBe(false);
+});
+it("records the existing workload principal for Runner configuration writes", async () => {
+  const e = environment();
+  const saved = await handleRunnerRequest(
+    request(
+      "PUT",
+      { version: 1, revision: 1, machines: [machine] },
+      { "If-Match": '"0"' },
+      workload,
+    ),
+    e,
+    key,
+  );
+  expect(saved.status).toBe(200);
+  expect(await saved.json()).toMatchObject({
+    audit: { operatorDigest: await verifyAccess(workload, e, true, key) },
+  });
 });
 it("allows only one concurrent desired-state request and forbids deletion", async () => {
   const e = environment();
