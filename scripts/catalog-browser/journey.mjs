@@ -45,6 +45,50 @@ export default {async fetch(request, env){
   for(const e of [{...event('browser-human'),subject:'Synthetic reviewed implementation',occurredAt:'2026-11-21T01:00:00Z',actor:{sourceAccount:'synthetic-human',actorId:'actor:fixture',actorKind:'human'}},{...event('browser-unknown'),subject:'Synthetic unattributed merge',occurredAt:'2026-11-22T01:00:00Z'}]){const result=await ledger.appendActivityEvent(e);if(!['appended','duplicate'].includes(result.outcome))return Response.json(result,{status:500});}
   return Response.json({seeded:true});
  }
+ if (new URL(request.url).pathname === '/__fixture/timeline-seed') {
+  const ledger = env.EVENT_LEDGER.get(env.EVENT_LEDGER.idFromName('event-ledger'));
+  const timelineEvent = (sourceSystem, kind, id, subject, data = {}) => {
+   const base = event('timeline-browser/' + id);
+   return {
+    ...base,
+    eventKey: sourceSystem + ':' + kind + ':' + base.provenance.sourceObjectId,
+    kind,
+    subject,
+    projectId: 'project:timeline-browser',
+    data,
+    provenance: { ...base.provenance, sourceSystem },
+   };
+  };
+  const planned = timelineEvent('linear', 'milestone.planned', 'plan', 'Synthetic timeline milestone', {
+   milestoneId: 'ms-1', plannedDate: '2026-12-15',
+  });
+  const completed = timelineEvent('linear', 'milestone.completed', 'status', 'Synthetic timeline status', {
+   milestoneId: 'ms-1',
+  });
+  const blocker = timelineEvent('linear', 'blocker.raised', 'blocker', 'Synthetic timeline blocker', {
+   blockerId: 'blk-1', milestoneId: 'ms-1',
+  });
+  const gate = {
+   ...timelineEvent('github', 'ci.completed', 'ci', 'Synthetic timeline CI'),
+   actor: { sourceAccount: 'ci-bot-unbound' },
+  };
+  // The plan supplies the subject because the Projection folds Milestones in ledger order.
+  for (const activity of [completed, planned, blocker, gate]) {
+   const result = await ledger.appendActivityEvent(activity);
+   if (!['appended', 'duplicate'].includes(result.outcome)) return Response.json(result, { status: 500 });
+  }
+  const correction = await ledger.appendCorrection({
+   contract: 'home.correction/v1',
+   correctionId: 'timeline-browser-correct-plan',
+   targetEventKey: planned.eventKey,
+   action: 'supersede',
+   reason: 'Linear corrected the Milestone subject',
+   replacement: { ...planned, subject: 'Synthetic corrected timeline milestone' },
+   provenance: planned.provenance,
+  });
+  if (!['appended', 'duplicate'].includes(correction.outcome)) return Response.json(correction, { status: 500 });
+  return Response.json({ seeded: true });
+ }
  if(new URL(request.url).pathname.startsWith('/v1/runner-controller/'))return handleIntakeRequest(request, env, key);
  const mode=request.headers.get('X-Synthetic-Directory');
  const original=env.CREDENTIAL_DIRECTORY;
@@ -567,7 +611,53 @@ try {
       fullPage: true,
     });
   assert.equal((await work.request.get(base + "/v1/admin/runners/config")).status(), 401);
+
+  assert.equal((await fetch(base + "/__fixture/timeline-seed")).status, 200);
+  await work.setViewportSize({ width: 1280, height: 720 });
+  assert.equal((await work.goto(base + "/v1/workspace/timeline"))?.status(), 200);
+  assert.equal(
+    await work.getByRole("status").innerText(),
+    "Enter a Project ID to view its Project Timeline.",
+  );
+  await work.getByLabel("Project ID", { exact: true }).fill("project:timeline-browser");
+  await work.getByLabel("Display Time Zone", { exact: true }).fill("America/Los_Angeles");
+  const applyTimelineFilters = work.getByRole("button", { name: "Apply filters", exact: true });
+  await applyTimelineFilters.focus();
+  assert.equal(
+    await applyTimelineFilters.evaluate((node) => node === document.activeElement),
+    true,
+  );
+  await work.keyboard.press("Enter");
+  await work.waitForURL(/projectId=project%3Atimeline-browser/);
+  assert.equal(new URL(work.url()).searchParams.get("timeZone"), "America/Los_Angeles");
+
+  const timelineText = await work.locator("main").innerText();
+  assert.match(timelineText, /Synthetic corrected timeline milestone/);
+  assert.match(timelineText, /^Planned Date: 2026-12-15$/m);
+  assert.match(timelineText, /^Actual Date: Unknown Date$/m);
+  assert.match(timelineText, /^Owner: Unattributed$/m);
+  assert.match(timelineText, /Actor: Unattributed · Source account: ci-bot-unbound/);
+  assert.match(timelineText, /Source Freshness: Unknown/);
+  assert.match(timelineText, /Synthetic timeline blocker/);
+  assert.match(timelineText, /completion requires verified evidence/);
+  assert.match(timelineText, /does not automatically authorize a release/);
+  if (process.env.ADMIN_SCREENSHOT_DIR)
+    await work.screenshot({
+      path: join(process.env.ADMIN_SCREENSHOT_DIR, "timeline-desktop.png"),
+      fullPage: true,
+    });
+  await work.setViewportSize({ width: 320, height: 740 });
+  assert(await work.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  if (process.env.ADMIN_SCREENSHOT_DIR)
+    await work.screenshot({
+      path: join(process.env.ADMIN_SCREENSHOT_DIR, "timeline-mobile.png"),
+      fullPage: true,
+    });
+  await work.setViewportSize({ width: 1280, height: 720 });
   await workContext.close();
+  console.log(
+    "PASS: project timeline browser journey, correction replay, civil planned date, unknown/unattributed states and mobile reflow",
+  );
   const fleetContext = await browser.newContext({
     extraHTTPHeaders: { "Cf-Access-Jwt-Assertion": await jwt("synthetic-admin") },
   });
