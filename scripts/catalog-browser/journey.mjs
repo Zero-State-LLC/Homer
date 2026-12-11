@@ -33,6 +33,7 @@ writeFileSync(
   // routes go to homer-intake's, everything else to homer-catalog's. Both see
   // the same RUNNER_FLEET, as the deployed script_name binding gives them.
   `import {handleRequest} from ${JSON.stringify(resolve("packages/catalog-worker/src/index.ts"))};
+import type {JobEvidenceReader} from ${JSON.stringify(resolve("packages/catalog-worker/src/runner-evidence.ts"))};
 import {handleRequest as handleIntakeRequest} from ${JSON.stringify(resolve("packages/intake-worker/src/index.ts"))};
 export {MappingCatalogObject,RunnerFleetObject} from ${JSON.stringify(resolve("packages/catalog-worker/src/index.ts"))};
 import {createLocalJWKSet} from ${JSON.stringify(require.resolve("jose"))};
@@ -48,7 +49,74 @@ export default {async fetch(request, env){
  if(new URL(request.url).pathname.startsWith('/v1/runner-controller/'))return handleIntakeRequest(request, env, key);
  const mode=request.headers.get('X-Synthetic-Directory');
  const original=env.CREDENTIAL_DIRECTORY;
- const configured={...env,CREDENTIAL_DIRECTORY:mode==='missing'?undefined:{fetch: req=>original.fetch(new Request(req,{headers:{'X-Synthetic-Directory':mode||'ready'}}))}};
+ const configured = {
+  ...env,
+  CREDENTIAL_DIRECTORY:mode==='missing'?undefined:{fetch: req=>original.fetch(new Request(req,{headers:{'X-Synthetic-Directory':mode||'ready'}}))},
+  JOB_EVIDENCE_READER: {
+   async readJob(repositoryId, workflowRunId, jobId) {
+    if (repositoryId !== 42 || workflowRunId !== 1001 || jobId !== 9001) {
+     return { state: 'unknown', observation: null, receipts: [], conflicts: [], historyTruncated: false };
+    }
+    const deliveryId = '72d3162e-cc78-11e3-81ab-4c9367dc0958';
+    const collectedAt = '2026-11-22T20:01:00Z';
+    const evidenceUrl = 'https://github.com/Zero-State-LLC/Homer/actions/runs/1001/job/9001';
+    const receipts = [{
+     evidenceKey: 'github:workflow_job:42/1001/9001/' + deliveryId,
+     deliveryId,
+     sequence: 1,
+     receivedAt: collectedAt,
+     payloadSha256: 'a'.repeat(64),
+    }];
+    const conflicting = request.headers.get('X-Synthetic-Job-Evidence') === 'conflicting';
+    if (conflicting) {
+     const otherDeliveryId = '82d3162e-cc78-11e3-81ab-4c9367dc0958';
+     receipts.push({
+      evidenceKey: 'github:workflow_job:42/1001/9001/' + otherDeliveryId,
+      deliveryId: otherDeliveryId,
+      sequence: 2,
+      receivedAt: '2026-11-22T20:02:00Z',
+      payloadSha256: 'b'.repeat(64),
+     });
+    }
+    return {
+     state: conflicting ? 'unknown' : 'completed',
+     observation: {
+      version: 1,
+      repositoryId,
+      repository: 'Zero-State-LLC/Homer',
+      workflowRunId,
+      jobId,
+      runAttempt: 1,
+      workflowId: 501,
+      jobName: 'check',
+      status: 'completed',
+      conclusion: 'success',
+      headSha: 'c'.repeat(40),
+      runnerId: 77,
+      runnerGroupId: null,
+      createdAt: '2026-11-22T19:59:00Z',
+      startedAt: '2026-11-22T20:00:00Z',
+      completedAt: '2026-11-22T20:00:30Z',
+      originalActor: { id: 17, login: 'synthetic-workflow-owner' },
+      triggeringActor: { id: 23, login: 'synthetic-rerun-initiator' },
+      evidenceUrl,
+      provenance: {
+       sourceSystem: 'github',
+       sourceObjectId: String(jobId),
+       sourceUrl: evidenceUrl,
+       collector: 'homer-github-workflow-job',
+       collectorVersion: '0.0.0+synthetic',
+       collectedAt,
+       deliveryId,
+      },
+     },
+     receipts,
+     conflicts: conflicting ? ['conflicting_run_attempts'] : [],
+     historyTruncated: false,
+    };
+   },
+  } satisfies JobEvidenceReader,
+ };
  return handleRequest(request, configured, key)
 }};`,
 );
@@ -1147,6 +1215,71 @@ try {
     });
   console.log(
     "PASS: the Machine fleet page lists every configured machine as unknown before a report",
+  );
+
+  const jobAttemptURL =
+    base + "/v1/admin/runners/job-attempt?repositoryId=42&workflowRunId=1001&jobId=9001";
+  const jobAttempt = fleet.locator("main.job-attempt");
+  const githubJobLink = jobAttempt.getByRole("link", {
+    name: "Open GitHub job evidence",
+    exact: true,
+  });
+  const deliveryReceipts = jobAttempt.getByRole("region", {
+    name: "Delivery receipts",
+    exact: true,
+  });
+  await fleet.setViewportSize({ width: 1280, height: 720 });
+  assert.equal((await fleet.goto(jobAttemptURL)).status(), 200);
+  const jobAttemptText = await jobAttempt.innerText();
+  assert.match(jobAttemptText, /Job Attempt evidence/);
+  assert.match(jobAttemptText, /Zero-State-LLC\/Homer/);
+  assert.match(jobAttemptText, /Reported attempt 1 \(unconfirmed\)/);
+  assert.match(jobAttemptText, /Homer Attribution\s+Unattributed/);
+  assert.match(jobAttemptText, /Delivery receipts/);
+  assert.equal(await deliveryReceipts.getByRole("listitem").count(), 1);
+  assert.equal(
+    await githubJobLink.getAttribute("href"),
+    "https://github.com/Zero-State-LLC/Homer/actions/runs/1001/job/9001",
+  );
+  const deniedJobAttempt = await fleet.request.get(jobAttemptURL, {
+    headers: { "Cf-Access-Jwt-Assertion": await jwt("synthetic-read") },
+  });
+  assert.equal(deniedJobAttempt.status(), 401);
+  if (process.env.ADMIN_SCREENSHOT_DIR)
+    await fleet.screenshot({
+      path: join(process.env.ADMIN_SCREENSHOT_DIR, "job-attempt-desktop.png"),
+      fullPage: true,
+    });
+  await fleet.setViewportSize({ width: 320, height: 740 });
+  assert(await fleet.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  if (process.env.ADMIN_SCREENSHOT_DIR)
+    await fleet.screenshot({
+      path: join(process.env.ADMIN_SCREENSHOT_DIR, "job-attempt-mobile.png"),
+      fullPage: true,
+    });
+
+  assert.equal(
+    (
+      await fleet.goto(
+        base + "/v1/admin/runners/job-attempt?repositoryId=42&workflowRunId=1001&jobId=9002",
+      )
+    ).status(),
+    200,
+  );
+  assert.match(await deliveryReceipts.innerText(), /No delivery receipts/);
+  assert.equal(await githubJobLink.count(), 0);
+
+  // Conflicting receipts suppress the selected Observation and its GitHub link.
+  await fleet.setExtraHTTPHeaders({ "X-Synthetic-Job-Evidence": "conflicting" });
+  assert.equal((await fleet.goto(jobAttemptURL)).status(), 200);
+  const conflictingJobText = await jobAttempt.innerText();
+  assert.match(conflictingJobText, /conflicting_run_attempts/);
+  assert.match(conflictingJobText, /GitHub job state\s+Unknown/);
+  assert.equal(await deliveryReceipts.getByRole("listitem").count(), 2);
+  assert.equal(await githubJobLink.count(), 0);
+  assert(await fleet.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  console.log(
+    "PASS: job attempt evidence detail view, conflict surfacing, admin-only access, and mobile reflow",
   );
   await fleetContext.close();
   console.log(
