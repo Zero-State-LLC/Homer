@@ -230,6 +230,8 @@ describe("what may enter a message", () => {
       "fleet.version_changed": { pinned: "2.91.0", seen: "2.92.0" },
       "fleet.collector_diagnostic": { code: "queue_full" },
       "fleet.held_diagnostic": { code: "sparkdash_restarted", since: "2026-11-25T17:58:00Z" },
+      "curator.host_offline": {},
+      "curator.missed_runs": {},
       "homer.alerts_held": { count: "12" },
     };
     expect(Object.keys(sample).sort()).toEqual(Object.keys(templates).sort());
@@ -257,6 +259,11 @@ describe("what may enter a message", () => {
         "The Fleet Collector's queue has room again.",
       ],
       ["sparkDash restarted, and its alert history started again at 2026-11-25T17:58:00Z.", null],
+      ["The Curator host is offline.", "The Curator host is online again."],
+      [
+        "No Curator Run completed for two scheduled nights.",
+        "A scheduled Curator Run completed again.",
+      ],
       [
         "Homer is holding 12 alert changes under its cap of 30 an hour. It posts each one's state as the cap frees.",
         null,

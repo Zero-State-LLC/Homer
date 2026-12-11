@@ -38,6 +38,7 @@ export {
   type UnsignedChannelMessage,
 } from "./alerts.js";
 export { HOMER_ALERT_TEMPLATES } from "./alert-templates.js";
+export { applyCuratorAlerts, type CuratorSlot } from "./curator-alerts.js";
 export {
   BuzzChannelCatalog,
   CHANNEL_METADATA_KIND,

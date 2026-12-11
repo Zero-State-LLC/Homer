@@ -9,6 +9,8 @@ const FLEET_RUNBOOK =
   "https://github.com/Zero-State-LLC/Homer/blob/main/specs/fleet-monitoring/spec.md#alerts-to-buzz";
 const ALERTS_RUNBOOK =
   "https://github.com/Zero-State-LLC/Homer/blob/main/specs/buzz/spec.md#alerts-to-buzz";
+const CURATOR_RUNBOOK =
+  "https://github.com/Zero-State-LLC/Homer/blob/main/specs/knowledge-loop/spec.md#missed-runs";
 
 const rule = (id: string) => fleetRuleName(id) ?? `sparkDash rule ${id}`;
 
@@ -94,6 +96,18 @@ export const HOMER_ALERT_TEMPLATES: AlertTemplates = Object.freeze({
     params: { code: HELD, since: "time" },
     raised: (p) => `${HELD_RAISED[p["code"]!]!} at ${p["since"]!}.`,
     runbook: FLEET_RUNBOOK,
+  },
+  "curator.host_offline": {
+    params: {},
+    raised: () => "The Curator host is offline.",
+    cleared: () => "The Curator host is online again.",
+    runbook: CURATOR_RUNBOOK,
+  },
+  "curator.missed_runs": {
+    params: {},
+    raised: () => "No Curator Run completed for two scheduled nights.",
+    cleared: () => "A scheduled Curator Run completed again.",
+    runbook: CURATOR_RUNBOOK,
   },
   /** The summary the hourly cap posts. */
   "homer.alerts_held": {
