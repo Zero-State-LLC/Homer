@@ -1,6 +1,6 @@
 # Work Assignment Router (v1)
 
-Status: Proposed — awaiting Danny's explicit acceptance
+Danny approved the v1 advisory Assignment rule on 2026-12-10. [Decision on PR #167](https://github.com/Zero-State-LLC/Homer/pull/167#issuecomment-7611652037)
 
 - Intent: [`docs/intent/work-assignment-router.md`](../../docs/intent/work-assignment-router.md), accepted by Danny on 2026-11-23 (#60).
 - Decision: [ADR 007](../adr/007-work-assignment-router-trust.md), accepted with the intent and confirmed on 2026-11-25.
@@ -395,8 +395,6 @@ Otherwise the router evaluates every profile as a Candidate and gives each one e
 6. **Capacity:** the Candidate is `capacity_unknown` when its `hostId` has no known capacity record, or when `observedAtMs` is after `evaluatedAtMs`. It is `capacity_stale` when the record is older than `effective.capacity`. It is `at_capacity` when `inFlight >= maxConcurrent`.
 7. Otherwise the Candidate is `eligible`.
 
-If Danny chooses Refuse outright ([Trust root](#trust-root)), one trust-root check is inserted between steps 6 and 7.
-
 If no Candidate is eligible, the router abstains with `no_eligible_candidates` and still records every Candidate row. An unknown Candidate never wins. The router never falls back to a default host or an earlier Assignment.
 
 ## Ordering and tie-breakers
@@ -466,8 +464,6 @@ One code is shared by both scopes and has one definition:
 |---|---|---|---|
 | `policy_denied` | decision and Candidate | `excluded` | Reviewed policy does not grant this work. At decision scope, no rule matches `(request.repository, request.riskTier)`. At Candidate scope, the Candidate's `profileId` is not granted by the matched rule, or its `permissionPolicyId` is not in the matched rule's `permissionPolicyIds` |
 
-`trust_root_insufficient` is reserved for the Refuse outright alternative ([Trust root](#trust-root)). It is registered only if Danny chooses that alternative.
-
 ## Receipt
 
 The receipt is a single JSON object with the contract `home.work-assignment-receipt/v1`. The receipt is not an Activity Event.
@@ -525,7 +521,7 @@ If a gate is visited and finds no known record, every fact in its object is `nul
 
 ### Example
 
-Here is an assigned receipt under the recommended trust root, pretty-printed for reading. The canonical bytes have no whitespace.
+Here is an assigned receipt under the v1 trust root, pretty-printed for reading. The canonical bytes have no whitespace.
 
 The example shows four things:
 
@@ -688,15 +684,7 @@ Routing must not depend on any human identity. The decision does not change with
 
 The target trust root is a host bound through the runner controller's enrollment. The scoped runner controller and runner lifecycle code (#38, #39) has progressed, but per-Candidate enrollment evidence is outside v1. No snapshot member carries it, and this spec does not rely on it. A later reviewed slice must add enrollment evidence as a new trust root value.
 
-**Recommendation:** assign when every v1 gate passes, and label the receipt `trustRoot: "profile-qualification-v1"`. The receipt stays advisory and grants no execution authority. A human applies any Assignment, which bounds the risk that a host overstates its capability.
-
-**Refuse outright** is the alternative for Danny to decide before implementation. Under it:
-
-- One trust-root check runs after the capacity check. It applies only to Candidates that passed every earlier check: policy, catalog, description, Qualification and capacity. Each such Candidate is `excluded` with `trust_root_insufficient` and `rank: null`, because v1 has no root stronger than `profile-qualification-v1`.
-- A Candidate that fails an earlier check keeps that check's Reason code.
-- Decision-scope Abstentions keep their codes and their zero-row receipts: `snapshot_unknown`, `request_unknown`, `policy_unknown`, `policy_stale`, `policy_denied`, `inventory_unknown` and `no_candidates`.
-- A Work Request that reaches Candidate evaluation therefore abstains with `no_eligible_candidates`, and every Candidate row is still recorded. No Assignment is produced in v1.
-- `trust_root_insufficient` is added to the registry with Candidate scope and state `excluded`, and `registryVersion` increases.
+When every v1 gate passes for a Candidate, rank it with the other eligible Candidates. Select the first-ranked Candidate and record `advisory: true` and `trustRoot: "profile-qualification-v1"` on the receipt. A human decides whether to apply the Assignment.
 
 ## Workflows
 
@@ -731,7 +719,7 @@ Any byte difference on replay is a defect, unless `catalogVersion` or `registryV
 
 ## Test and acceptance matrix
 
-The tests are table-driven, pure-function tests, written test-first, in the same style as the Buzz mapper tests. Unless a row says otherwise, the expectations are those under the recommended trust root.
+The tests are table-driven, pure-function tests, written test-first, in the same style as the Buzz mapper tests.
 
 | ID | Package | Fixture | Expected |
 |---|---|---|---|
@@ -767,9 +755,9 @@ The tests are table-driven, pure-function tests, written test-first, in the same
 | T29 | `packages/work-router` | `createWorkRouter` with a limit of zero, a negative value, a non-integer, or a value above `Number.MAX_SAFE_INTEGER` | Throws `RangeError`; `route` and the projection functions never throw for any JSON input |
 | T30 | `shared-contracts` | Decision-scope versus Candidate-scope registry | Decision-only codes never appear on a row; Candidate-only codes never appear as an Abstention; `policy_denied` has one entry with both scopes; every emitted code is registered |
 | T31 | `shared-contracts` | Identifier grammars | 128 characters accepted and 129 rejected; leading `.`, `-` or `:` rejected; non-ASCII rejected; `A` and `a` distinct; `+`, `/` and `@` accepted only in version and model strings; leading `@` accepted only by the model grammar, so `@cf/nvidia/nemotron-3-120b-a12b` and `@cf/meta/llama-3.3-70b-instruct-fp8-fast` pass the model grammar and fail the version and technical grammars |
-| T32 | `shared-contracts` | Canonical encoder: (a) key-order golden fixture with keys `B`, `_`, `a`, U+1F600 and U+FB01; (b) the T34 recommended receipt | (a) Output equals an expected-byte golden file containing the UTF-8 of `{"B":1,"_":2,"a":3,"<U+1F600>":4,"<U+FB01>":5}`, with the non-ASCII keys as bytes `F0 9F 98 80` and `EF AC 81`. This is UTF-16 code unit order: code point order would put U+FB01 first. (b) Output equals a checked-in expected-byte golden file. Neither output has whitespace, a byte-order mark or a trailing newline |
+| T32 | `shared-contracts` | Canonical encoder: (a) key-order golden fixture with keys `B`, `_`, `a`, U+1F600 and U+FB01; (b) the T34 assigned receipt | (a) Output equals an expected-byte golden file containing the UTF-8 of `{"B":1,"_":2,"a":3,"<U+1F600>":4,"<U+FB01>":5}`, with the non-ASCII keys as bytes `F0 9F 98 80` and `EF AC 81`. This is UTF-16 code unit order: code point order would put U+FB01 first. (b) Output equals a checked-in expected-byte golden file. Neither output has whitespace, a byte-order mark or a trailing newline |
 | T33 | `packages/curator-runner` (parity test file only) | Catalog parity with `PROVIDERS`, `HARNESS_PROVIDERS` and the runner's permission policy check | Identical Harness-to-provider pairs, provider kinds and credential names. `runCurator` does not return `invalid_request` for any catalog permission policy, and returns `invalid_request` for one that is not in the catalog |
-| T34 | `packages/work-router` | Branch-specific trust-root fixture: every gate passes for two Candidates | Recommendation: Assignment, `outcome: "assigned"`, `trustRoot: "profile-qualification-v1"`, `advisory: true`. Refuse outright: Abstention `no_eligible_candidates`; both rows `excluded` with `trust_root_insufficient` and `rank: null`; `trustRoot: "profile-qualification-v1"` |
+| T34 | `packages/work-router` | Two Candidates pass every v1 gate under `profile-qualification-v1` | Both Candidates are `eligible` and ranked. The receipt selects the first-ranked Candidate and records `outcome: "assigned"`, `trustRoot: "profile-qualification-v1"` and `advisory: true`. |
 | T35 | `packages/work-router` | Cloudflare profile (`hermes`, `cloudflare`, `modelId` `@cf/nvidia/nemotron-3-120b-a12b`) alongside a `codex`/`openai` Candidate, both fully supported | Never `inventory_unknown`; both rows present with `modelId` echoed byte-exact; both eligible and ranked by `priority` |
 | T36 | `packages/work-router` | A Candidate with `permissionPolicyId` `curator-strict`, granted by the matched rule and grammar-valid, alongside an eligible `curator-default` Candidate | `curator-strict` Candidate `capability_mismatch`, state `excluded`; the `curator-default` Candidate is `selected` |
 | T37 | `packages/work-router` | Description older than `effective.description` by 1 ms | Candidate `description_stale`, state `unknown` |
@@ -782,12 +770,7 @@ The tests are table-driven, pure-function tests, written test-first, in the same
 
 Acceptance requires all of the following:
 
-- Danny's decision between the recommendation and Refuse outright is recorded before implementation starts.
-- **Recommendation branch:** every row passes with the expectations above.
-- **Refuse outright branch:** every row passes, with these adjustments:
-  - T34 uses its Refuse outright expectation.
-  - In every other row, a Candidate expected to be `eligible` is instead `excluded` with `trust_root_insufficient` and `rank: null`, and an expected Assignment becomes the Abstention `no_eligible_candidates`. Decision-scope expectations and earlier Candidate codes are unchanged.
-  - T22 does not apply, and the implementation ships no ranking code.
+- Every row passes with the expected result in the matrix.
 - The repository's existing typecheck, lint and test gates pass.
 - The implementation PR changes no package other than `packages/work-router` and `shared-contracts`. The one exception is the T33 parity test file under `packages/curator-runner/test`.
 
@@ -809,7 +792,6 @@ Three further items are follow-ups with their own reviews:
 
 ## Open decisions and dependencies
 
-- **Trust root:** Danny chooses between the recommendation and Refuse outright ([Trust root](#trust-root)) before implementation.
 - **Profile identity:** Curator Profiles need a stable, reviewed `profileId`, and the store must be able to list several reviewed profiles. If the store holds only the active profile, the Candidate set has one entry. Widening the store is a separate reviewed change under the Curator Profile contract.
 - **Capacity source:** until Homer records in-progress Curator Runs per host and reviewed host concurrency limits, Prepare passes `capacity: []`. Every Candidate that reaches the capacity check is then `capacity_unknown`, so v1 abstains by design and does not guess.
 - **Completeness evidence:** a Host Adapter extension to `describe()` is needed before any absence can be projected as `false`.
