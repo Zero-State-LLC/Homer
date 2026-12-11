@@ -1,3 +1,5 @@
+export { projectReplaySnapshot } from "./replay.js";
+export { orderBatchReceipts } from "./batch.js";
 export { createWorkRouter, type WorkRouter, type RouterLimits } from "./router.js";
 import {
   ROUTING_TECHNICAL_ID,

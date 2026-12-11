@@ -8,7 +8,23 @@ import {
   ROUTING_PROVIDERS,
 } from "@zs-home/shared-contracts/work-routing";
 
-type Guard<T> = (value: unknown) => value is T;
+export type LabelKind =
+  "hostId" | "profileId" | "harnessId" | "harnessVersion" | "modelId" | "credential";
+export type MapLabel = (kind: LabelKind, value: string) => string;
+type Guard<T> = ((value: unknown) => value is T) & {
+  project?: (value: unknown, label: MapLabel) => unknown;
+};
+// Validation and replay use the same field names, closed shapes and leaf grammars.
+export function projectField<T>(guard: Guard<T>, value: unknown, label: MapLabel): unknown {
+  if (guard.project) return guard.project(value, label);
+  return guard(value) ? value : {};
+}
+function observed<T extends string | null>(guard: Guard<T>, kind: LabelKind): Guard<T> {
+  return Object.assign((v: unknown): v is T => guard(v), {
+    project: (v: unknown, label: MapLabel) =>
+      guard(v) ? (typeof v === "string" ? label(kind, v) : v) : {},
+  });
+}
 type Value<G> = G extends Guard<infer T> ? T : never;
 type Fields = Record<string, Guard<unknown>>;
 
@@ -17,13 +33,29 @@ function shape<F extends Fields>(
   closed: boolean,
 ): Guard<{ [K in keyof F]: Value<F[K]> }> {
   const entries = Object.entries(fields);
-  return (v): v is { [K in keyof F]: Value<F[K]> } =>
+  const check = (v: unknown): v is { [K in keyof F]: Value<F[K]> } =>
     isRecord(v) &&
     (!closed || Object.keys(v).length === entries.length) &&
     entries.every(([k, valid]) => Object.hasOwn(v, k) && valid(v[k]));
+  return Object.assign(check, {
+    project(v: unknown, label: MapLabel) {
+      if (!isRecord(v) || (closed && Object.keys(v).some((k) => !Object.hasOwn(fields, k))))
+        return {};
+      return Object.fromEntries(
+        entries
+          .filter(([k]) => Object.hasOwn(v, k))
+          .map(([k, guard]) => [k, projectField(guard, v[k], label)]),
+      );
+    },
+  });
 }
 function list<T>(valid: Guard<T>, min = 0, max = Infinity): Guard<T[]> {
-  return (v): v is T[] => Array.isArray(v) && v.length >= min && v.length <= max && v.every(valid);
+  const check = (v: unknown): v is T[] =>
+    Array.isArray(v) && v.length >= min && v.length <= max && v.every(valid);
+  return Object.assign(check, {
+    project: (v: unknown, label: MapLabel) =>
+      Array.isArray(v) ? v.map((item) => projectField(valid, item, label)) : {},
+  });
 }
 export function unique<T>(items: readonly T[], key: (v: T) => unknown) {
   return new Set(items.map(key)).size === items.length;
@@ -75,7 +107,7 @@ const rule = shape(
   true,
 );
 export type Rule = Value<typeof rule>;
-const policy = shape(
+export const policy = shape(
   {
     contract: oneOf("home.work-routing-policy/v1"),
     policyId: id,
@@ -117,22 +149,31 @@ export function validProfiles(v: unknown): v is Profile[] {
 }
 const harness = shape(
   {
-    harnessId: id,
+    harnessId: observed(id, "harnessId"),
     installed: tri,
-    version: (v: unknown): v is string | null => v === null || version(v),
+    version: observed(
+      (v: unknown): v is string | null => v === null || version(v),
+      "harnessVersion",
+    ),
   },
   false,
 );
-const credential = shape({ name: pattern(ROUTING_CREDENTIAL_NAME), available: tri }, false);
-const description = shape(
+const credential = shape(
+  { name: observed(pattern(ROUTING_CREDENTIAL_NAME), "credential"), available: tri },
+  false,
+);
+export const description = shape(
   {
-    hostId: id,
+    hostId: observed(id, "hostId"),
     observedAtMs: natural,
     containerRuntime: tri,
     restrictsEgress: tri,
     harnesses: list(harness),
     credentials: list(credential),
-    localModels: shape({ complete: oneOf(true, false), modelIds: list(model) }, false),
+    localModels: shape(
+      { complete: oneOf(true, false), modelIds: list(observed(model, "modelId")) },
+      false,
+    ),
   },
   false,
 );
@@ -153,16 +194,21 @@ export function validDescription(v: unknown): v is Value<typeof description> {
 }
 export const validQualification = shape(
   {
-    profileId: id,
+    profileId: observed(id, "profileId"),
     profileRevision: positive,
-    hostId: id,
+    hostId: observed(id, "hostId"),
     qualifiedAtMs: natural,
     outcome: oneOf("passed", "failed"),
   },
   false,
 );
 export const validCapacity = shape(
-  { hostId: id, observedAtMs: natural, maxConcurrent: positive, inFlight: natural },
+  {
+    hostId: observed(id, "hostId"),
+    observedAtMs: natural,
+    maxConcurrent: positive,
+    inFlight: natural,
+  },
   false,
 );
 const array = (v: unknown): v is unknown[] => Array.isArray(v);
