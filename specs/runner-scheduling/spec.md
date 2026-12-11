@@ -6,6 +6,19 @@ Intent: [runner performance](../../docs/intent/runner-performance-scheduling.md)
 Decision: [ADR 005](../adr/005-runner-performance-scheduling.md); extends [ADR 002](../adr/002-pc-mac-runners.md), [ADR 003](../adr/003-runner-operations-telemetry.md), [controller](../runner-controller/spec.md) and [lifecycle](../runner-lifecycle/spec.md).
 Version: 0.1.0, new proposed read-only measurement family. No published endpoint, deployed Collector or live workflow change is claimed.
 
+## Proposed amendment: client-server Homer on AWS (draft)
+
+Not accepted. Applies only if Danny accepts the draft
+[client-server intent](../../docs/intent/client-server-aws.md) and
+ADRs [015](../adr/015-client-server-react-rest.md) to
+[021](../adr/021-mcp-server.md). The accepted text
+below is unchanged until then. O-numbers are the intent's open questions.
+
+- "Cloudflare supplies the service control plane" becomes "AWS supplies the
+  service control plane" ([ADR 016](../adr/016-aws-hosting.md)). Native CI
+  workloads still run on GitHub-hosted or approved PC, Mac and hosted runners,
+  never inside Homer's services.
+
 ## Scope and boundaries
 
 Measure GitHub Actions job attempt timing and quality with source-linked observations. Project per-runner and per-workload performance without inventing missing data. Advisory runner selection is a **later** implementation slice; no request here may enqueue, retarget, cancel, rerun or dispatch a workflow, install a controller, manipulate a runner group, or alter a GitHub `runs-on` declaration. The Control Room retains Work Session Authority; GitHub retains Repository Event and job assignment Authority; Homer owns its Observations and Projections. A RunnerFleet desired state is not a GitHub status. Clef suggestions never establish policy eligibility.
