@@ -13,6 +13,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { runQualificationCli } from "../../../scripts/openhands-qualify.mjs";
@@ -20,6 +21,7 @@ import {
   createOpenHandsDockerObserver,
   DockerHostAdapter,
   HARNESS_VERSION_LABEL,
+  nodeProcesses,
   PROXY_PORT,
   PROXY_SCRIPT,
   runOpenHandsQualificationDryRun,
@@ -1154,5 +1156,21 @@ describe("OpenHands qualification CLI", () => {
     expect(await readFile(diff, "utf8")).toBe(expectedEdit.contents);
     for (const canary of [credential, accountId, transcriptCanary])
       for (const output of [body, stdout, stderr]) expect(output).not.toContain(canary);
+  });
+
+  test("spawns scripts/openhands-qualify.mjs directly and exits non-zero on missing config", async () => {
+    const cli = fileURLToPath(new URL("../../../scripts/openhands-qualify.mjs", import.meta.url));
+    const result = await nodeProcesses.run(process.execPath, [
+      cli,
+      "--config",
+      join(tmpdir(), "missing-openhands-qualification-config.json"),
+      "--out",
+      join(tmpdir(), "missing-openhands-qualification-out"),
+    ]);
+    expect(result).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: "PREFLIGHT_FAILED:CONFIG\n",
+    });
   });
 });

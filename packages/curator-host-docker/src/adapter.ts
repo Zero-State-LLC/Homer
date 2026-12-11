@@ -540,6 +540,7 @@ export class DockerHostAdapter implements HostAdapter {
       "ALL",
       "--security-opt",
       "no-new-privileges",
+      "--ipc=private",
       "--pids-limit",
       "512",
       "--memory",
