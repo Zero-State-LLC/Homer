@@ -21,7 +21,9 @@ function link(url: string, label: string): string {
 }
 
 function displayInstant(instant: string, format: Intl.DateTimeFormat): string {
-  return `<time datetime="${escape(instant)}">${escape(format.format(new Date(instant)))}</time> · UTC: ${escape(instant)}`;
+  const date = new Date(instant);
+  if (Number.isNaN(date.getTime())) return `UTC: ${escape(instant)}`;
+  return `<time datetime="${escape(instant)}">${escape(format.format(date))}</time> · UTC: ${escape(instant)}`;
 }
 
 function milestoneView(milestone: Milestone, format: Intl.DateTimeFormat): string {
@@ -37,10 +39,12 @@ function milestoneView(milestone: Milestone, format: Intl.DateTimeFormat): strin
 }
 
 function blockerView(blocker: ProjectTimeline["blockers"][number]): string {
+  const colon = blocker.id.indexOf(":");
+  const sourceSystem = colon > 0 ? blocker.id.slice(0, colon) : "unknown";
   return `<article>
     <h3>${escape(blocker.subject)}</h3>
     <p>Blocker ID: ${escape(blocker.id)}</p>
-    <p>Source System: ${escape(blocker.id.slice(0, blocker.id.indexOf(":")))}</p>
+    <p>Source System: ${escape(sourceSystem)}</p>
     <p>Milestone: ${escape(blocker.milestoneId ?? "Unlinked")}</p>
     <p>${link(blocker.sourceUrl, "Source link")}</p>
   </article>`;
