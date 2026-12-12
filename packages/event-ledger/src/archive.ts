@@ -23,7 +23,7 @@ export interface LedgerRecoveryRpc {
     digest: string;
   }>;
 }
-function exactKeys(value: unknown, keys: string[]): void {
+export function exactKeys(value: unknown, keys: string[]): void {
   if (
     !value ||
     typeof value !== "object" ||
@@ -39,7 +39,7 @@ export function ledgerArchiveBytes(value: unknown): number {
 function requireArray(value: unknown): void {
   if (!Array.isArray(value)) throw new Error("invalid_ledger_archive");
 }
-function checkedHead(input: TrustedHead | null): TrustedHead | null {
+export function checkedHead(input: TrustedHead | null): TrustedHead | null {
   if (input === null) return null;
   exactKeys(input, ["sequence", "entryDigest"]);
   if (
