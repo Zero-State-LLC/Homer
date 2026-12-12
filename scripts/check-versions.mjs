@@ -17,7 +17,7 @@
 // This file reads files only and imports nothing outside Node, so CI runs it
 // before Node setup and for docs-only pull requests too. scripts/version.mjs is
 // the only way to change the version; it imports the helpers below.
-import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -93,12 +93,16 @@ export function workspaceDirectories(rootDir, workspaces) {
     if (clean.endsWith("/*") && !clean.slice(0, -2).includes("*")) {
       const parent = clean.slice(0, -2);
       const children = readdirSync(join(rootDir, parent), { withFileTypes: true })
-        .filter((d) => d.isDirectory())
-        .map((d) => d.name)
+        .filter(
+          (entry) => !entry.name.startsWith(".") && (entry.isDirectory() || entry.isSymbolicLink()),
+        )
+        .map((entry) => entry.name)
         .sort();
       for (const child of children) {
-        if (existsSync(join(rootDir, parent, child, "package.json"))) {
-          dirs.push(`${parent}/${child}`);
+        const dir = `${parent}/${child}`;
+        const path = join(rootDir, dir);
+        if (statSync(path).isDirectory() && existsSync(join(path, "package.json"))) {
+          dirs.push(dir);
         }
       }
     } else if (!/[*?[\]{}!]/.test(clean)) {
@@ -383,7 +387,9 @@ export function checkContractsTable(rootDir) {
     return [`${readme}: could not read the contracts table`];
   }
   const rows = new Map();
+  const isCode = codeFences();
   for (const line of text.split(/\r?\n/)) {
+    if (isCode(line)) continue;
     const cells = line.split("|").map((c) => c.trim());
     const file = /^`([^`]+\.schema\.json)`$/.exec(cells[2] ?? "");
     if (line.startsWith("|") && file) rows.set(file[1], cells[3]);
@@ -404,7 +410,7 @@ export function checkContractsTable(rootDir) {
 // `collectorVersion: "1.0.0"`, `COLLECTOR_VERSION = '1.0.0'`, or a type that
 // pins one, as in `collectorVersion: "0.1.0";`. A type such as
 // `collectorVersion: string` or a value such as BUILD_VERSION is fine.
-const VERSION_LITERAL = /\bcollector_?version\b\??\s*[:=]\s*["'`]/i;
+const VERSION_LITERAL = /\bcollector[_-]?version\b["'`]?(?:\s*\])?\s*\??\s*[:=]\s*["'`]/i;
 const SOURCE_FILE = /\.(?:[cm]?[jt]s|tsx|jsx)$/;
 
 function sourceFiles(rootDir, dir) {

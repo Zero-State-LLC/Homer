@@ -10,7 +10,9 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -381,10 +383,16 @@ test("a hand-typed Collector version in src fails, naming the file and line", (t
   file("packages/b/src/constants.mjs", "export const COLLECTOR_VERSION = '0.1.0';\n");
   file("packages/b/src/types.ts", 'export type T = { collectorVersion?: "0.1.0" };\n');
   file("packages/b/src/template.js", "export const v = { collectorVersion: `1.${0}` };\n");
+  file("packages/a/src/quoted.ts", 'export const v = { "collectorVersion": "1.0.0" };\n');
+  file("packages/a/src/bracket.ts", 'obj["collectorVersion"] = "1.0.0";\n');
+  file("packages/a/src/headers.ts", 'headers["x-collector-version"] = "1.0.0";\n');
   const message =
     "a hand-typed Collector version; use BUILD_VERSION from @zs-home/shared-contracts";
   assert.deepEqual(checkSources(dir, loadWorkspace(dir)), [
+    `packages/a/src/bracket.ts:1: ${message}`,
     `packages/a/src/deep/old.ts:2: ${message}`,
+    `packages/a/src/headers.ts:1: ${message}`,
+    `packages/a/src/quoted.ts:1: ${message}`,
     `packages/b/src/constants.mjs:1: ${message}`,
     `packages/b/src/template.js:1: ${message}`,
     `packages/b/src/types.ts:1: ${message}`,
@@ -647,6 +655,21 @@ test("the contracts table must list every schema file", (t) => {
     ]),
   );
   assert.deepEqual(checkContractsTable(dir), []);
+  for (const fence of ["```", "~~~"]) {
+    writeFileSync(
+      readme,
+      [
+        table(["| `home.b/v1` | `b.v1.schema.json` | Unreleased |"]),
+        fence + "markdown",
+        "| `home.a/v1` | `a.v1.schema.json` | v0.1.0 |",
+        fence,
+        "",
+      ].join("\n"),
+    );
+    assert.deepEqual(checkContractsTable(dir), [
+      "specs/integration-contracts/README.md: the contracts table has no row for `a.v1.schema.json`",
+    ]);
+  }
   writeFileSync(readme, table(["| `home.a/v1` | `a.v1.schema.json` | 0.1.0 |"]));
   assert.deepEqual(checkContractsTable(dir), [
     'specs/integration-contracts/README.md: `a.v1.schema.json` first shipped in "0.1.0"; use vX.Y.Z or Unreleased',
@@ -686,6 +709,50 @@ test("workspace patterns other than a directory or dir/* are refused", (t) => {
     assert.throws(() => workspaceDirectories(dir, [pattern]), /workspace/, pattern);
   }
   assert.throws(() => workspaceDirectories(dir, "packages/*"), /must be a list/);
+});
+
+test("workspace globs check symlinked directories and skip hidden children", (t) => {
+  const dir = temporary(t);
+  fixture(dir);
+  renameSync(join(dir, "packages/b"), join(dir, "linked-b"));
+  symlinkSync("../linked-b", join(dir, "packages/b"), "dir");
+  write(dir, "linked-b/package.json", { ...read(dir, "linked-b/package.json"), version: "1.0.0" });
+  write(dir, "packages/.hidden/package.json", { name: "@zs-home/hidden", version: "1.0.0" });
+  symlinkSync("missing-target", join(dir, "packages/.hidden-link"), "dir");
+
+  assert.deepEqual(checkWorkspace(loadWorkspace(dir)), [
+    'packages/b/package.json: version is "1.0.0", not "0.1.0"',
+  ]);
+
+  symlinkSync("missing-target", join(dir, "packages/broken"), "dir");
+  assert.throws(() => loadWorkspace(dir), { code: "ENOENT", path: join(dir, "packages/broken") });
+});
+
+test("writePlan stages all files before replacing any target", (t) => {
+  const dir = temporary(t);
+  writeFileSync(join(dir, "first.json"), "original");
+  assert.throws(
+    () =>
+      writePlan(dir, [
+        { path: "first.json", text: "new" },
+        { path: "missing/second.json", text: "new" },
+      ]),
+    { code: "ENOENT" },
+  );
+  assert.equal(readFileSync(join(dir, "first.json"), "utf8"), "original");
+  assert.deepEqual(readdirSync(dir), ["first.json"]);
+});
+
+test("writePlan removes all staged files after a rename fails", (t) => {
+  const dir = temporary(t);
+  mkdirSync(join(dir, "blocked.json"));
+  assert.throws(() =>
+    writePlan(dir, [
+      { path: "blocked.json", text: "new" },
+      { path: "later.json", text: "new" },
+    ]),
+  );
+  assert.deepEqual(readdirSync(dir), ["blocked.json"]);
 });
 
 test("nextMinor is above every version of its minor", () => {
