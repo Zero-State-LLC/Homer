@@ -11,17 +11,21 @@ import { ESLint } from "eslint";
 export const repositoryRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 // Only what eslint.config.js lints: TypeScript. The scripts themselves are plain .mjs.
 const SOURCE = /\.[cm]?tsx?$/;
-const FILE_WIDE = /\/\*\s*eslint-disable(?![-\w])/;
+const FILE_WIDE = /\/\*\s*eslint-disable(?![-\w])/g;
 
 /** The file-wide disables in `files`, minus files `isIgnored` says eslint never lints. */
 export function findFileWideDisables(files, read, isIgnored) {
   const found = [];
   for (const file of files) {
     if (!SOURCE.test(file) || isIgnored(file)) continue;
-    const lines = read(file).split("\n");
-    lines.forEach((text, index) => {
-      if (FILE_WIDE.test(text)) found.push({ file, line: index + 1, text: text.trim() });
-    });
+    const source = read(file);
+    for (const match of source.matchAll(FILE_WIDE)) {
+      const line = source.slice(0, match.index).split("\n").length;
+      const lineStart = source.lastIndexOf("\n", match.index - 1) + 1;
+      const lineEnd = source.indexOf("\n", match.index + match[0].length);
+      const text = source.slice(lineStart, lineEnd === -1 ? undefined : lineEnd).trim();
+      found.push({ file, line, text });
+    }
   }
   return found;
 }
