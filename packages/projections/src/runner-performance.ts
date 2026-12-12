@@ -87,7 +87,7 @@ export interface RunnerTimingSummary {
   evidenceUrls: string[];
 }
 
-const keys = [
+const attemptFields = [
   "version",
   "repositoryId",
   "workflowRunId",
@@ -103,11 +103,9 @@ const keys = [
   "createdAt",
   "startedAt",
   "completedAt",
-  "collectedAt",
-  "evidenceUrl",
   "environment",
-  "provenance",
-];
+] as const;
+const keys = [...attemptFields, "collectedAt", "evidenceUrl", "provenance"];
 const environmentKeys = [
   "os",
   "architecture",
@@ -151,14 +149,22 @@ function boundString(value: unknown, max: number): value is string {
 }
 function utcMs(value: unknown): number | null {
   if (typeof value !== "string") return null;
-  const m = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{3}))?Z$/.exec(value);
+  const m = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?Z$/.exec(value);
   if (!m) return null;
-  const ms = Date.parse(value);
+  const fraction = (m[2] ?? "").slice(0, 3).padEnd(3, "0");
+  const ms = Date.parse(`${m[1]}.${fraction}Z`);
   if (!Number.isFinite(ms) || new Date(ms).toISOString().slice(0, 19) !== m[1]) return null;
   return ms;
 }
 function validGithubUrl(value: unknown): value is string {
-  if (typeof value !== "string" || value.length > 1024) return false;
+  if (typeof value !== "string" || value.length > 1024 || /\s/.test(value)) return false;
+  if (
+    [...value].some((character) => {
+      const code = character.charCodeAt(0);
+      return code < 32 || (code >= 127 && code <= 159);
+    })
+  )
+    return false;
   try {
     const u = new URL(value);
     return (
@@ -237,12 +243,14 @@ export function parseRunnerJobSample(input: unknown): RunnerJobSample {
           environmentKeys.map((key) => [key, (v.environment as Record<string, unknown>)[key]]),
         );
   const provenance = Object.fromEntries(provenanceKeys.map((key) => [key, p[key]]));
-  return Object.fromEntries(
+  const sample = Object.fromEntries(
     keys.map((key) => [
       key,
       key === "environment" ? environment : key === "provenance" ? provenance : v[key],
     ]),
   ) as unknown as RunnerJobSample;
+  sample.headSha = sample.headSha?.toLowerCase() ?? null;
+  return sample;
 }
 export function deriveRunnerJobTiming(sample: RunnerJobSample): RunnerJobTiming {
   const v = parseRunnerJobSample(sample);
@@ -337,7 +345,12 @@ export function projectRunnerTimings(
   // Every distinct version of each attempt, keyed by its canonical form. One
   // version is the attempt; more than one is a conflict, and every bucket a
   // version belongs to carries the warning, whatever order the input came in.
-  const attempts = new Map<string, Map<string, RunnerJobSample>>();
+  type AttemptVersion = {
+    sample: RunnerJobSample;
+    collectedMs: number;
+    urls: Set<string>;
+  };
+  const attempts = new Map<string, Map<string, AttemptVersion>>();
   for (const raw of input) {
     const s = parseRunnerJobSample(raw);
     const id = attemptId(s);
@@ -346,8 +359,24 @@ export function projectRunnerTimings(
       versions = new Map();
       attempts.set(id, versions);
     }
-    const canonical = JSON.stringify(s);
-    if (!versions.has(canonical)) versions.set(canonical, s);
+    const canonical = JSON.stringify(attemptFields.map((field) => s[field]));
+    const collectedMs = utcMs(s.collectedAt)!;
+    const version = versions.get(canonical);
+    if (!version) {
+      versions.set(canonical, { sample: s, collectedMs, urls: new Set([s.evidenceUrl]) });
+      continue;
+    }
+    version.urls.add(s.evidenceUrl);
+    if (version.urls.size > 50) {
+      // Keep the same sorted prefix regardless of delivery order.
+      version.urls.delete([...version.urls].sort().at(-1)!);
+    }
+    // Use the latest receipt so a Job Attempt seen again can validate times
+    // that were ahead of the first receipt, regardless of delivery order.
+    if (collectedMs > version.collectedMs) {
+      version.sample = s;
+      version.collectedMs = collectedMs;
+    }
   }
   type Bucket = {
     sample: RunnerJobSample;
@@ -363,7 +392,7 @@ export function projectRunnerTimings(
     urls: Set<string>;
   };
   const groups = new Map<string, Bucket>();
-  function count(s: RunnerJobSample, conflicting: boolean): void {
+  function count({ sample: s, urls }: AttemptVersion, conflicting: boolean): void {
     const key = groupId(s);
     let b = groups.get(key);
     if (!b) {
@@ -382,7 +411,7 @@ export function projectRunnerTimings(
       };
       groups.set(key, b);
     }
-    b.urls.add(s.evidenceUrl);
+    for (const url of urls) b.urls.add(url);
     if (conflicting) {
       b.warnings.add("conflicting_attempt_evidence");
       return;

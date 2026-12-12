@@ -124,13 +124,23 @@ function freshness(
 function machineStatus(
   machine: FleetMachine,
   snapshot: FleetStatusSnapshot,
-  fleet: FleetStatus["state"],
-  fleetReason: string | null,
+  fleet: Pick<FleetStatus, "state" | "reason">,
+  now: number,
 ): Pick<FleetStatusMachine, "status" | "reason"> {
-  if (fleet === "stale") return { status: "stale", reason: fleetReason };
+  const collectedAt = Date.parse(snapshot.collectedAt);
+  if (!Number.isFinite(collectedAt)) return { status: "unknown", reason: fleet.reason };
+  if (fleet.state === "stale") return { status: "stale", reason: fleet.reason };
   if (machine.lastSeenAt === null)
     return { status: "unknown", reason: "The Fleet Collector has no successful read of it yet." };
-  const behind = Date.parse(snapshot.collectedAt) - Date.parse(machine.lastSeenAt);
+  const lastSeen = Date.parse(machine.lastSeenAt);
+  if (!Number.isFinite(lastSeen))
+    return { status: "unknown", reason: "The machine's last read time does not parse." };
+  const behind = collectedAt - lastSeen;
+  if (behind < -FLEET_CLOCK_SKEW_MS || now - lastSeen < -FLEET_CLOCK_SKEW_MS)
+    return {
+      status: "stale",
+      reason: `Last read at ${machine.lastSeenAt}, ahead of the latest report or Homer's clock.`,
+    };
   if (behind > FLEET_FRESH_MS)
     return {
       status: "stale",
@@ -152,7 +162,9 @@ export function projectFleetStatus(
   configured: readonly FleetStatusConfiguredMachine[],
   options: FleetStatusOptions,
 ): FleetStatus {
-  const fleet = freshness(snapshot, options.now);
+  const { now } = options;
+  if (!Number.isFinite(now)) throw new RangeError("invalid_now");
+  const fleet = freshness(snapshot, now);
   const reported = new Map((snapshot?.machines ?? []).map((m) => [m.machineId, m]));
   const known = new Set(configured.map((m) => m.id));
   const rows: FleetStatusMachine[] = configured.map((entry) => {
@@ -170,13 +182,13 @@ export function projectFleetStatus(
         firing: [],
         configured: true,
       };
-    return row(machine, entry.alias, true, snapshot, fleet);
+    return row(machine, entry.alias, true, snapshot, fleet, now);
   });
   const extra = [...reported.values()]
     .filter((m) => !known.has(m.machineId))
     .sort((a, b) => (a.machineId < b.machineId ? -1 : a.machineId > b.machineId ? 1 : 0));
   if (snapshot)
-    for (const machine of extra) rows.push(row(machine, machine.name, false, snapshot, fleet));
+    for (const machine of extra) rows.push(row(machine, machine.name, false, snapshot, fleet, now));
   return {
     state: fleet.state,
     reason: fleet.reason,
@@ -194,12 +206,13 @@ function row(
   name: string,
   configured: boolean,
   snapshot: FleetStatusSnapshot,
-  fleet: { state: FleetStatus["state"]; reason: string | null },
+  fleet: Pick<FleetStatus, "state" | "reason">,
+  now: number,
 ): FleetStatusMachine {
   return {
     machineId: machine.machineId,
     name,
-    ...machineStatus(machine, snapshot, fleet.state, fleet.reason),
+    ...machineStatus(machine, snapshot, fleet, now),
     reported: machine.state,
     source: machine.source,
     telemetry: machine.source === "sparkdash" ? "sparkdash" : "unknown",

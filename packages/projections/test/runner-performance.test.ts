@@ -115,6 +115,142 @@ it("refuses to pick a winner from conflicting evidence for one attempt", () => {
   expect(report[0]).toMatchObject({ distinctAttempts: 0, successfulTimings: 0 });
   expect(report[0]!.warnings).toContain("conflicting_attempt_evidence");
 });
+it("counts redeliveries once and keeps the first 50 distinct evidence URLs in sorted order", () => {
+  const evidenceBase = "https://github.com/example/ci/actions/runs/456";
+  const original = sample({ evidenceUrl: evidenceBase + "/job/101" });
+  const redeliveries = Array.from({ length: 51 }, (_, index) =>
+    sample({
+      headSha: sha.toUpperCase(),
+      collectedAt: "2026-11-22T15:01:00Z",
+      evidenceUrl: evidenceBase + "?receipt=" + index,
+      provenance: {
+        ...original.provenance,
+        sourceUrl: evidenceBase,
+        collectorVersion: "2",
+        deliveryId: "redelivery-" + index,
+      },
+    }),
+  );
+  const input = [original, ...redeliveries, original, redeliveries[0]!];
+  const sortedUrls = [original, ...redeliveries]
+    .map((observation) => observation.evidenceUrl)
+    .sort();
+  const report = projectRunnerTimings(input, options);
+  expect(report).toHaveLength(1);
+  expect(report[0]).toMatchObject({
+    headSha: sha,
+    distinctAttempts: 1,
+    successfulTimings: 1,
+  });
+  expect(report[0]?.evidenceUrls).toEqual(sortedUrls.slice(0, 50));
+  expect(report[0]!.warnings).not.toContain("conflicting_attempt_evidence");
+  expect(projectRunnerTimings(input.reverse(), options)).toEqual(report);
+
+  const rerun = sample({ runAttempt: 2, evidenceUrl: evidenceBase });
+  expect(projectRunnerTimings([...input, rerun], options)[0]?.evidenceUrls).toEqual([
+    rerun.evidenceUrl,
+    ...sortedUrls.slice(0, 49),
+  ]);
+});
+
+it("uses the latest receipt to validate timing regardless of input order", () => {
+  const early = sample({ collectedAt: "2026-11-22T14:00:29Z" });
+  const later = sample();
+  const report = projectRunnerTimings([early, later], { ...options, minP50: 1 });
+  expect(report[0]).toMatchObject({
+    distinctAttempts: 1,
+    successfulTimings: 1,
+    p50ExecutionMs: 20000,
+    warnings: ["insufficient_p95_samples"],
+  });
+  expect(projectRunnerTimings([later, early], { ...options, minP50: 1 })).toEqual(report);
+});
+
+it("groups distinct attempts whose commit SHA differs only in case", () => {
+  const upper = sample({ headSha: sha.toUpperCase(), runAttempt: 2 });
+  expect(parseRunnerJobSample(upper).headSha).toBe(sha);
+  expect(projectRunnerTimings([upper, sample()], options)).toMatchObject([
+    { headSha: sha, distinctAttempts: 2, successfulTimings: 2 },
+  ]);
+});
+
+it.each<Partial<RunnerJobSample>>([
+  { conclusion: "failure" },
+  { runnerGroupId: 2 },
+  { headSha: "b".repeat(40) },
+])("still flags a conflicting Job Attempt with changed fields %j", (changed) => {
+  const original = sample();
+  const conflict = sample({ ...changed, collectedAt: "2026-11-22T15:01:00Z" });
+  const report = projectRunnerTimings([original, conflict], options);
+  expect(report).toHaveLength(changed.headSha ? 2 : 1);
+  for (const summary of report) {
+    expect(summary).toMatchObject({ distinctAttempts: 0, successfulTimings: 0 });
+    expect(summary.warnings).toContain("conflicting_attempt_evidence");
+  }
+});
+
+it("truncates fractional UTC instants to milliseconds for timing and freshness", () => {
+  const fractional = sample({
+    createdAt: "2026-11-22T14:00:00.5Z",
+    startedAt: "2026-11-22T14:00:10.123456Z",
+    completedAt: "2026-11-22T14:00:30.987654321Z",
+    collectedAt: "2026-11-22T15:00:00.5Z",
+  });
+  expect(deriveRunnerJobTiming(fractional)).toEqual({
+    creationToStartMs: 9623,
+    executionMs: 20864,
+    endToEndMs: 30487,
+    warnings: [],
+  });
+  const freshnessOptions = {
+    ...options,
+    asOf: "2026-11-22T16:00:00.5Z",
+    lastSuccessAt: "2026-11-22T15:00:00.500999Z",
+    maxAgeSeconds: 3600,
+    minP50: 1,
+  };
+  expect(projectRunnerTimings([fractional], freshnessOptions)).toMatchObject([
+    { freshness: "fresh", status: "ready", p50ExecutionMs: 20864 },
+  ]);
+  expect(
+    projectRunnerTimings([fractional], {
+      ...freshnessOptions,
+      asOf: "2026-11-22T16:00:00.501Z",
+    }),
+  ).toMatchObject([{ freshness: "stale", p50ExecutionMs: null }]);
+});
+
+it.each(["2026-02-30T14:00:00.5Z", "2026-11-22T14:00:00.1234567890Z"])(
+  "rejects invalid fractional UTC instants %s",
+  (completedAt) => {
+    expect(() => parseRunnerJobSample(sample({ completedAt }))).toThrow(
+      "invalid_runner_measurement",
+    );
+  },
+);
+
+it.each(["\r\n", "\t", "\u001b", "\u007f", "\u0085", " ", "\u00a0", "a".repeat(1024)])(
+  "rejects unsafe evidence and Provenance URLs containing %.20j",
+  (unsafe) => {
+    const url = "https://github.com/example/ci/" + unsafe + "actions";
+    const original = sample();
+    expect(() => parseRunnerJobSample({ ...original, evidenceUrl: url })).toThrow(
+      "invalid_runner_measurement",
+    );
+    expect(() =>
+      parseRunnerJobSample({ ...original, provenance: { ...original.provenance, sourceUrl: url } }),
+    ).toThrow("invalid_runner_measurement");
+  },
+);
+
+it.each(["build\u0085job", "CI\u009fchecks"])(
+  "accepts C1 characters in job names %j",
+  (jobName) => {
+    const input = sample({ jobName });
+    expect(parseRunnerJobSample(input)).toEqual(input);
+  },
+);
+
 it("reports p50 only after 20 comparable samples and p95 only after 100", () => {
   for (const count of [0, 19, 20, 99, 100]) {
     const report = projectRunnerTimings(batch(count), options);
