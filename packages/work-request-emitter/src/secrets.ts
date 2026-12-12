@@ -13,7 +13,7 @@ export class SecretUnavailableError extends Error {
   }
 }
 
-const OP_REFERENCE = /^op:\/\/[^\r\n\0]+$/;
+const OP_REFERENCE = /^op:\/\/(?:[^/\r\n\0]+\/){2,3}[^/\r\n\0]+$/;
 
 export async function readSecret(
   name: string,
@@ -21,6 +21,7 @@ export async function readSecret(
   run: Runner,
 ): Promise<string> {
   const reference = env[`${name}_REF`];
+  let value: string | undefined;
   if (reference !== undefined && reference !== "") {
     if (!OP_REFERENCE.test(reference)) {
       throw new SecretUnavailableError(name);
@@ -31,15 +32,13 @@ export async function readSecret(
       ["read", reference],
       token === undefined ? {} : { env: { OP_SERVICE_ACCOUNT_TOKEN: token } },
     );
-    const value = result.stdout.trim();
     // The CLI's own message is not passed on: it can quote the reference's item.
-    if (result.code !== 0 || value === "" || /[\r\n]/.test(value)) {
-      throw new SecretUnavailableError(name);
-    }
-    return value;
+    if (result.code !== 0) throw new SecretUnavailableError(name);
+    value = result.stdout.trim();
+  } else {
+    value = env[name]?.trim();
   }
-  const value = env[name]?.trim();
-  if (value === undefined || value === "") {
+  if (value === undefined || value === "" || /[\r\n]/.test(value)) {
     throw new SecretUnavailableError(name);
   }
   return value;

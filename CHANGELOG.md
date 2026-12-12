@@ -131,6 +131,8 @@ All notable changes to Homer are recorded here. Format: [Keep a Changelog](https
 
 ### Fixed
 
+- The Work Request Emitter distinguishes Linear errors from missing Tasks, rejects mismatched or noncanonical source IDs, and prevents empty store settings from writing to the working directory.
+
 - Runner controllers accept Cloudflare's singleton-array audiences while keeping the exact workload scope (#41).
 
 - The `## Code map` rule in `AGENTS.md` now checks for `.trail/cache/`, where Trail 0.30.5 keeps the map, instead of `graft/`, which a repository on Trail does not have.
