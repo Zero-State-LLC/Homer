@@ -19,10 +19,17 @@ execFileSync(
   ],
   { cwd: root, stdio: "inherit" },
 );
-// Wrangler emits an extensionless import. NodeNext requires the emitted .js path.
+// Wrangler emits extensionless imports. NodeNext requires the emitted .js path.
 const output = new URL(`../${path}`, import.meta.url);
+const source = readFileSync(output, "utf8");
+const extensionless = 'import("./index")';
+const withExtension = 'import("./index.js")';
+if (!source.includes(extensionless) && !source.includes(withExtension)) {
+  throw new Error(
+    `Unexpected Wrangler bindings format in ${path}: expected ${extensionless} or ${withExtension}`,
+  );
+}
 writeFileSync(
   output,
-  readFileSync(output, "utf8").replace('import("./index")', 'import("./index.js")') +
-    "\nexport { CatalogBindings };\n",
+  source.replaceAll(extensionless, withExtension) + "\nexport { CatalogBindings };\n",
 );

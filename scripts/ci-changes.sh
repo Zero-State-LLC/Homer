@@ -6,11 +6,12 @@
 # Docs-only means what AGENTS.md (Merge and deploy) says: only Markdown files,
 # and nothing under .github/. Change one definition only with the other.
 # Every doubt prints workspace=true: an event other than pull_request, a HEAD
-# that is not a two-parent merge commit, a failed diff, an empty diff, or an
-# unusual path name.
+# that does not match GITHUB_SHA or is not a two-parent merge commit, a failed
+# diff, an empty diff, or an unusual path name.
 #
-# Needs: bash, git. Reads EVENT_NAME (github.event_name). Run it at the root of
-# a checkout of the pull request merge commit, fetched with depth 2 or more.
+# Needs bash and git. Reads GITHUB_EVENT_NAME (or EVENT_NAME) and GITHUB_SHA.
+# Run it at the root of a checkout of the pull request merge commit, fetched
+# with depth 2 or more.
 set -euo pipefail
 export LC_ALL=C
 
@@ -44,12 +45,16 @@ emit() {
   exit 0
 }
 
-event="${EVENT_NAME:-}"
+event="${GITHUB_EVENT_NAME-${EVENT_NAME:-}}"
 if [[ "$event" != pull_request ]]; then
   emit true "Event \`${event:-unset}\` is not a pull request. Every other event runs everything."
 fi
 
-if ! parents="$(git rev-list --parents -n 1 HEAD 2>/dev/null)"; then
+if [[ -z "${GITHUB_SHA:-}" || "$(git rev-parse HEAD 2>/dev/null)" != "$GITHUB_SHA" ]]; then
+  emit true "HEAD is not the pull request merge commit (GITHUB_SHA)."
+fi
+
+if ! parents="$(git rev-list --parents -n 1 "$GITHUB_SHA" 2>/dev/null)"; then
   emit true "HEAD cannot be read, so the change cannot be listed."
 fi
 read -r -a ids <<<"$parents"

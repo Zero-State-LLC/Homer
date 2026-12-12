@@ -13,7 +13,7 @@
 // values come from the checkout being built, never from the environment, so
 // a Collector cannot be told its version.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SEMVER, repositoryRoot } from "./check-versions.mjs";
@@ -24,12 +24,16 @@ const UNKNOWN = { commit: "unknown", dirty: false };
 
 /** Runs git in `cwd` and returns its output, or throws. */
 function runGit(cwd, args) {
+  // Inherited Git settings can redirect these queries away from the checkout.
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith("GIT_")),
+  );
   return execFileSync("git", args, {
     cwd,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],
     // Reading status must not take the index lock another git may hold.
-    env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+    env: { ...env, GIT_OPTIONAL_LOCKS: "0" },
   });
 }
 
@@ -88,8 +92,13 @@ export function writeBuildInfo(rootDir, git = runGit) {
   if (old !== text) {
     mkdirSync(dirname(target), { recursive: true });
     const temporary = `${target}.${process.pid}.tmp`;
-    writeFileSync(temporary, text);
-    renameSync(temporary, target);
+    try {
+      writeFileSync(temporary, text);
+      renameSync(temporary, target);
+    } catch (error) {
+      rmSync(temporary, { force: true });
+      throw error;
+    }
   }
   return info;
 }
