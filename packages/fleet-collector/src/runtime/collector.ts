@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { ActivityEvent, FleetReport } from "@zs-home/shared-contracts";
 import type { CollectorConfig, SshMachine } from "../config.js";
 import { cleanName, iso, machineAlertEvent } from "../events.js";
-import { addHeld, poll, type ReachabilityReading, type Snapshot } from "../poll.js";
+import { addHeld, poll, setPresent, type ReachabilityReading, type Snapshot } from "../poll.js";
 import { acknowledgeReport, buildFleetReport } from "../report.js";
 import type { IntakeClient } from "./intake-client.js";
 import {
@@ -33,6 +33,7 @@ const MAX_UNSENT = 100;
 
 /** Retries wait longer after each failure, but never past one poll's worth of tries per poll. */
 const BACKOFF_MS = [30_000, 60_000, 120_000, 300_000];
+const MAX_BACKOFF_MS = Math.max(...BACKOFF_MS);
 
 /**
  * A Fleet Report's id from its content: an identical retry keeps its
@@ -90,18 +91,24 @@ export class FleetCollector {
       const { config, store, now, log } = this.deps;
       const stored = await store.load();
       const read = await this.deps.sparkdash.readAll();
+      const at = now();
       const result = poll({
         config,
         state: stored.collector,
         read,
         reachability: this.readings(stored),
-        now: now(),
+        now: at,
         queueRoom: MAX_QUEUE - stored.queue.length,
       });
       const next: StoredState = {
         ...stored,
         collector: result.state,
         queue: [...stored.queue, ...result.events],
+        // Persist the shorter deadline so a backward clock step cannot stall retries.
+        delivery: {
+          ...stored.delivery,
+          nextAttemptAt: Math.min(stored.delivery.nextAttemptAt, at + MAX_BACKOFF_MS),
+        },
       };
       // The events are on disk before the cursor that counts them.
       await store.save(next);
@@ -165,9 +172,10 @@ export class FleetCollector {
         }
         reachability[machine.machineId] = unsent.length > 0 ? { ...next, unsent } : next;
       }
+      const present = setPresent(stored.collector.present, "queue_full", room <= 0, iso(at));
       await store.save({
         ...stored,
-        collector: { ...stored.collector, held },
+        collector: { ...stored.collector, held, present },
         reachability,
         queue: [...stored.queue, ...events],
       });

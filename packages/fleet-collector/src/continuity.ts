@@ -60,11 +60,8 @@ export function cursorOf(entry: HistoryEntry): Cursor {
 }
 
 /**
- * A cursor just before `id`, naming no entry: what the Collector keeps when it
- * has a history to follow but turned nothing into events yet (a first poll or
- * a restart with the queue full, or an empty history). The next poll is then
- * contiguous from it, or a gap if sparkDash evicted entries in between, and
- * never the same restart twice.
+ * A cursor just before `id`, naming no entry. An empty history after a restart
+ * stays at zero so the next empty poll does not report the restart again.
  */
 export function baselineBefore(id: number): Cursor {
   return { id: Math.max(id - 1, 0), key: "", status: "firing", at: 0 };

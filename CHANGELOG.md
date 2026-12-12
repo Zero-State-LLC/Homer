@@ -131,6 +131,8 @@ All notable changes to Homer are recorded here. Format: [Keep a Changelog](https
 
 ### Fixed
 
+- The Fleet Collector now pauses history processing when full, checks `queue_full` per batch, tracks mapped alerts across `alerts_off`, handles clock rollback, and discards metrics on `shape_changed`.
+
 - Runner controllers accept Cloudflare's singleton-array audiences while keeping the exact workload scope (#41).
 
 - The `## Code map` rule in `AGENTS.md` now checks for `.trail/cache/`, where Trail 0.30.5 keeps the map, instead of `graft/`, which a repository on Trail does not have.

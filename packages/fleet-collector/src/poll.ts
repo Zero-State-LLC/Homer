@@ -23,7 +23,7 @@ export type PresentCode = "version_changed" | "events_backlog" | "queue_full";
 export interface CollectorState {
   /** The newest history entry turned into events. */
   cursor: Cursor | null;
-  /** The alerts active at the last poll. */
+  /** Mapped alerts from the last enabled poll, updated by queued transitions while disabled. */
   active: { key: string; startsAt: number }[];
   /** `collector_gap` and `sparkdash_restarted`, kept until a `2xx` answers a report that carried them. */
   held: { code: HeldCode; since: string }[];
@@ -76,9 +76,15 @@ export interface PollInput {
   queueRoom: number;
 }
 
+// The local snapshot shows freshness. Fleet Reports carry the observed state.
+type SnapshotMachine =
+  FleetMachine | (Omit<FleetMachine, "state"> & { state: "stale"; observedState: "up" | "down" });
+
+const FLEET_FRESH_MS = 2 * 60_000;
+
 export interface Snapshot {
   sparkdash: FleetReport["sparkdash"];
-  machines: FleetMachine[];
+  machines: SnapshotMachine[];
 }
 
 export interface PollResult {
@@ -152,6 +158,10 @@ function readAll(read: SparkdashRead): Reads {
   return { state: a.enabled ? "ok" : "alerts_off", version, metrics: m, alerts: a };
 }
 
+function machineName(names: CollectorState["names"], machineId: string): string {
+  return own(names, machineId) ?? cleanName(undefined, machineId);
+}
+
 interface History {
   events: ActivityEvent[];
   cursor: Cursor | null;
@@ -162,12 +172,16 @@ interface History {
 /** Steps 4 to 6 of each poll: continuity, events oldest first, and active alerts that vanished. */
 function history(
   alerts: AlertsRead,
-  state: CollectorState,
   input: PollInput,
   machineOf: (unitId: string) => string | undefined,
-  nameOf: (machineId: string) => string,
+  names: CollectorState["names"],
   version: string | null,
 ): History | ShapeChanged {
+  const { state } = input;
+  // Recheck continuity against the same cursor and active alerts once there is room.
+  if (input.queueRoom <= 0) {
+    return { events: [], cursor: state.cursor, held: state.held, active: state.active };
+  }
   const nowIso = iso(input.now);
   let held = state.held;
   const flow = continuity(state.cursor, alerts.recent);
@@ -181,18 +195,21 @@ function history(
   // the history from just before its oldest entry until an entry is queued.
   const fresh = flow.kind === "first" || flow.kind === "restart";
   let cursor = fresh ? baselineBefore(alerts.recent[0]?.id ?? 1) : state.cursor;
+  // While evaluation is off, only processed history can change the last known firing set.
+  let active = alerts.enabled
+    ? alerts.active
+        .filter((a) => machineOf(a.unitId) !== undefined)
+        .map(({ key, startsAt }) => ({ key, startsAt }))
+    : [...state.active];
   for (const entry of flow.entries) {
+    if (events.length >= input.queueRoom) break;
     const machineId = machineOf(entry.unitId);
     if (machineId !== undefined) {
-      if (events.length >= input.queueRoom) {
-        // The queue is full: the cursor stops here; sparkDash's history keeps the rest.
-        break;
-      }
       const event = machineAlertEvent({
         source: "sparkdash",
         kind: entry.status === "firing" ? "machine.alert_fired" : "machine.alert_cleared",
         machineId,
-        name: nameOf(machineId),
+        name: machineName(names, machineId),
         rule: entry.ruleId,
         severity: entry.severity,
         startsAt: entry.startsAt,
@@ -203,23 +220,29 @@ function history(
       });
       if (event === undefined) return SHAPE_CHANGED;
       events.push(event);
+      if (!alerts.enabled) {
+        const { key, startsAt } = entry;
+        if (entry.status === "resolved") {
+          active = active.filter((a) => a.key !== key || a.startsAt !== startsAt);
+        } else if (!active.some((a) => a.key === key && a.startsAt === startsAt)) {
+          active.push({ key, startsAt });
+        }
+      }
     }
     // A unit with no mapping is not reported, but its entries are passed.
     cursor = cursorOf(entry);
   }
-  // An alert active at the last poll that is neither active now nor resolved in
-  // the history was lost. The Collector never invents a clear. While sparkDash's
-  // alerts are off it forgets its active alerts by design, and alerts_off says so.
-  if (alerts.enabled) {
-    for (const was of state.active) {
-      const still = alerts.active.some((a) => a.key === was.key && a.startsAt === was.startsAt);
-      const cleared = alerts.recent.some(
-        (e) => e.status === "resolved" && e.key === was.key && e.startsAt === was.startsAt,
-      );
-      if (!still && !cleared) held = addHeld(held, "collector_gap", nowIso);
-    }
+  if (!alerts.enabled) return { events, cursor, held, active };
+  for (const was of state.active) {
+    // Older state or a changed configuration can include a now unmapped unit.
+    const sep = was.key.lastIndexOf(":");
+    if (sep < 0 || machineOf(was.key.slice(0, sep)) === undefined) continue;
+    const still = active.some((a) => a.key === was.key && a.startsAt === was.startsAt);
+    const cleared = alerts.recent.some(
+      (e) => e.status === "resolved" && e.key === was.key && e.startsAt === was.startsAt,
+    );
+    if (!still && !cleared) held = addHeld(held, "collector_gap", nowIso);
   }
-  const active = alerts.active.map((a) => ({ key: a.key, startsAt: a.startsAt }));
   return { events, cursor, held, active };
 }
 
@@ -232,45 +255,40 @@ export function poll(input: PollInput): PollResult {
   const { config, now } = input;
   const nowIso = iso(now);
   const reads = readAll(input.read);
-  const state: CollectorState = {
-    ...input.state,
+  const state = { ...input.state };
+  // Event subjects need the new names, but history can still reject the poll.
+  const metrics = {
     lastSeen: { ...input.state.lastSeen },
     names: { ...input.state.names },
     kinds: { ...input.state.kinds },
   };
   const unitToMachine = new Map<string, string>();
   for (const m of config.machines) {
-    if ("sparkdashUnit" in m) unitToMachine.set(m.sparkdashUnit, m.machineId);
-  }
-  // What sparkDash says of each mapped unit: kept for polls when metrics are off.
-  for (const m of config.machines) {
     if (!("sparkdashUnit" in m)) continue;
+    unitToMachine.set(m.sparkdashUnit, m.machineId);
     const unit = reads.metrics?.get(m.sparkdashUnit);
     if (!unit) continue;
-    state.names[m.machineId] = cleanName(unit.name, m.machineId);
-    state.kinds[m.machineId] = unit.kind;
+    metrics.names[m.machineId] = cleanName(unit.name, m.machineId);
+    metrics.kinds[m.machineId] = unit.kind;
+    // The parser already chose the newest success within this poll. Clocks can step back.
     const seen = unit.lastSuccessMs;
-    if (seen !== undefined && seen > (own(state.lastSeen, m.machineId) ?? -1)) {
-      state.lastSeen[m.machineId] = seen;
-    }
+    if (seen !== undefined) metrics.lastSeen[m.machineId] = seen;
   }
-  const nameOf = (machineId: string) =>
-    own(state.names, machineId) ?? cleanName(undefined, machineId);
 
   let sparkdashState = reads.state;
   let events: ActivityEvent[] = [];
   if (reads.alerts) {
     const built = history(
       reads.alerts,
-      state,
       input,
       (unitId) => unitToMachine.get(unitId),
-      nameOf,
+      metrics.names,
       reads.version,
     );
     if (built === SHAPE_CHANGED) {
       sparkdashState = "shape_changed";
     } else {
+      Object.assign(state, metrics);
       events = built.events;
       state.cursor = built.cursor;
       state.held = built.held;
@@ -290,13 +308,13 @@ export function poll(input: PollInput): PollResult {
           .slice(0, MAX_FIRING)
           .map((a) => ({ rule: a.ruleId, severity: a.severity, since: iso(a.startsAt) }))
       : [];
-  const machines = config.machines.map((m): FleetMachine => {
+  const machines = config.machines.map((m): SnapshotMachine => {
     if ("sparkdashUnit" in m) {
       const unit = machinesRead ? reads.metrics?.get(m.sparkdashUnit) : undefined;
       const seen = own(state.lastSeen, m.machineId);
-      return {
+      const machine: FleetMachine = {
         machineId: m.machineId,
-        name: nameOf(m.machineId),
+        name: machineName(state.names, m.machineId),
         // Until sparkDash has described a unit, the generic kind.
         kind: own(state.kinds, m.machineId) ?? "host",
         source: "sparkdash",
@@ -304,6 +322,10 @@ export function poll(input: PollInput): PollResult {
         lastSeenAt: seen === undefined ? null : iso(seen),
         firing: firing(m.sparkdashUnit),
       };
+      if (machine.state !== "unknown" && seen !== undefined && now - seen > FLEET_FRESH_MS) {
+        return { ...machine, state: "stale", observedState: machine.state };
+      }
+      return machine;
     }
     const reading = input.reachability?.get(m.machineId);
     return {
