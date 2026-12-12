@@ -6,7 +6,7 @@
 // a workspace package, and the matching fields of package-lock.json. It
 // refuses a version that is not SemVer or not above the current one, and a
 // workspace that already disagrees, and then it changes nothing.
-import { realpathSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, openSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -99,13 +99,27 @@ export function planVersion(workspace, next) {
     .map(({ path, text }) => ({ path, text }));
 }
 
-/** Writes each changed file through a temporary file and a rename. */
+/** Stages every changed file before replacing its target. */
 export function writePlan(rootDir, plan) {
-  for (const { path, text } of plan) {
-    const target = join(rootDir, path);
-    const temporary = `${target}.version-${process.pid}.tmp`;
-    writeFileSync(temporary, text);
-    renameSync(temporary, target);
+  const pending = new Map();
+  try {
+    for (const { path, text } of plan) {
+      const target = join(rootDir, path);
+      const temporary = `${target}.version-${process.pid}.tmp`;
+      const fd = openSync(temporary, "wx");
+      pending.set(temporary, target);
+      try {
+        writeFileSync(fd, text);
+      } finally {
+        closeSync(fd);
+      }
+    }
+    for (const [temporary, target] of pending) {
+      renameSync(temporary, target);
+      pending.delete(temporary);
+    }
+  } finally {
+    for (const temporary of pending.keys()) rmSync(temporary, { force: true });
   }
 }
 
@@ -135,7 +149,12 @@ if (isMain()) {
     console.error(`Refused, nothing changed: ${error.message}`);
     process.exit(1);
   }
-  writePlan(rootDir, plan);
+  try {
+    writePlan(rootDir, plan);
+  } catch (error) {
+    console.error(`Could not write the version changes: ${error.message}`);
+    process.exit(1);
+  }
   console.log(`Homer is now ${args[0]} (was ${current}). ${plan.length} files changed:`);
   for (const { path } of plan) console.log(`  ${path}`);
 }
