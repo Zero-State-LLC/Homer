@@ -4,6 +4,7 @@ import {
   type ActivityEvent,
   isRecord,
 } from "@zs-home/shared-contracts/workers";
+import { utc, validRepo } from "./validation.js";
 
 export interface GitHubCollectionContext {
   repositoryId: number;
@@ -32,8 +33,8 @@ export function mapMergedPullRequest(
   if (
     !context ||
     !positiveId(context.repositoryId) ||
-    typeof context.repository !== "string" ||
-    !/^Zero-State-LLC\/[A-Za-z0-9._-]+$/.test(context.repository) ||
+    !validRepo(context.repository) ||
+    !utc(context.collectedAt, "nanoseconds") ||
     (context.projectId !== undefined &&
       (typeof context.projectId !== "string" || !/^project:[a-z0-9-]+$/.test(context.projectId)))
   )

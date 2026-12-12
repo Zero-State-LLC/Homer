@@ -85,3 +85,37 @@ it("fails closed when the runtime configuration source fails", async () => {
   await expect(catalog.list()).rejects.toThrow("unavailable");
   await expect(catalog.map(payload, 123, "2026-11-20T00:00:00Z")).rejects.toThrow("unavailable");
 });
+
+it("rejects sparse Repository lists before storing any revision", async () => {
+  const catalog = setup();
+  const sparse: (typeof entry)[] = [];
+  sparse[1] = entry;
+  for (const repositories of [new Array<typeof entry>(1), sparse]) {
+    await expect(catalog.replace(0, repositories)).rejects.toThrow("invalid_repository_mapping");
+  }
+  expect(await catalog.list()).toEqual({ version: 1, revision: 0, repositories: [] });
+});
+it("rejects snapshots with inherited fields or an array as the envelope", () => {
+  const snapshot = { version: 1, revision: 0, repositories: [entry] };
+  for (const value of [Object.create(snapshot), Object.assign([], snapshot)])
+    expect(() => parseMappingSnapshot(value)).toThrow("invalid_mapping_snapshot");
+});
+it("checks the expected revision before attempting arithmetic", async () => {
+  const catalog = setup();
+  for (const revision of [NaN, Infinity, 0.5, Symbol("revision")])
+    await expect(catalog.replace(revision as number, [])).rejects.toThrow(
+      "invalid_expected_revision",
+    );
+});
+it("rejects dot segments and caps Repository names at 100 characters", async () => {
+  const catalog = setup();
+  for (const name of [".", "..", "a".repeat(101)]) {
+    await expect(
+      catalog.replace(0, [{ ...entry, repository: `Zero-State-LLC/${name}` }]),
+    ).rejects.toThrow("invalid_repository_mapping");
+  }
+  const repository = `Zero-State-LLC/.${"a".repeat(99)}`;
+  expect((await catalog.replace(0, [{ ...entry, repository }])).repositories).toEqual([
+    { ...entry, repository },
+  ]);
+});

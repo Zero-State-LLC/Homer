@@ -4,6 +4,7 @@
  * No effects, API calls, Actor Identity Bindings, or runner assignments occur here.
  */
 import { BUILD_VERSION, isRecord } from "@zs-home/shared-contracts/workers";
+import { isPlainRecord, utc, validRepo } from "./validation.js";
 
 export interface GitHubJobContext {
   repositoryId: number;
@@ -64,12 +65,6 @@ function object(value: unknown): Record<string, unknown> | null {
 function id(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
-function utc(value: unknown): value is string {
-  if (typeof value !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/.test(value))
-    return false;
-  const time = Date.parse(value);
-  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 19) === value.slice(0, 19);
-}
 function optionalUtc(value: unknown): value is string | null {
   return value === null || utc(value);
 }
@@ -95,11 +90,8 @@ function bounded(value: unknown, max: number): value is string {
     })
   );
 }
-function validRepo(value: unknown): value is string {
-  return typeof value === "string" && /^Zero-State-LLC\/[A-Za-z0-9._-]{1,100}$/.test(value);
-}
 function optionalSha(value: unknown): value is string | null {
-  return value === null || (typeof value === "string" && /^[a-f0-9]{40}$/i.test(value));
+  return value === null || (typeof value === "string" && /^[a-f0-9]{40}$/.test(value));
 }
 const conclusions = new Set([
   "success",
@@ -127,6 +119,87 @@ function actor(value: unknown): GitHubProviderActor | null | undefined {
     return undefined;
   return { id: v.id, login: v.login };
 }
+function jobUrl(repository: string, runId: number, jobId: number): string {
+  return `https://github.com/${repository}/actions/runs/${runId}/job/${jobId}`;
+}
+
+function validStatus(value: unknown): value is GitHubJobObservation["status"] {
+  return value === "queued" || value === "in_progress" || value === "completed";
+}
+
+function jobTimes(job: Record<string, unknown>) {
+  const createdAt = job.created_at ?? null;
+  const startedAt = job.started_at ?? null;
+  const completedAt = job.completed_at ?? null;
+  if (!optionalUtc(createdAt) || !optionalUtc(startedAt) || !optionalUtc(completedAt)) return null;
+  return { createdAt, startedAt, completedAt };
+}
+
+type JobTimes = Pick<GitHubJobObservation, "createdAt" | "startedAt" | "completedAt">;
+
+function consistentState(
+  status: GitHubJobObservation["status"],
+  conclusion: string | null,
+  { createdAt, startedAt, completedAt }: JobTimes,
+): boolean {
+  const completed = status === "completed";
+  if (completed !== (completedAt !== null) || completed !== (conclusion !== null)) return false;
+  if (status === "queued" && startedAt !== null) return false;
+  let previous = -Infinity;
+  for (const timestamp of [createdAt, startedAt, completedAt]) {
+    if (timestamp === null) continue;
+    const instant = Date.parse(timestamp);
+    if (instant < previous) return false;
+    previous = instant;
+  }
+  return true;
+}
+
+function validObservation(value: unknown): value is GitHubJobObservation {
+  if (
+    !isPlainRecord(value) ||
+    value.version !== 1 ||
+    !id(value.repositoryId) ||
+    !validRepo(value.repository) ||
+    !id(value.workflowRunId) ||
+    !id(value.jobId) ||
+    value.evidenceUrl !== jobUrl(value.repository, value.workflowRunId, value.jobId) ||
+    !optionalId(value.runAttempt) ||
+    !optionalId(value.workflowId) ||
+    !bounded(value.jobName, 200) ||
+    !optionalSha(value.headSha) ||
+    !optionalId(value.runnerId) ||
+    !optionalId(value.runnerGroupId) ||
+    actor(value.originalActor) === undefined ||
+    actor(value.triggeringActor) === undefined
+  )
+    return false;
+  const { status, conclusion, createdAt, startedAt, completedAt, provenance } = value;
+  return (
+    validStatus(status) &&
+    optionalConclusion(conclusion) &&
+    optionalUtc(createdAt) &&
+    optionalUtc(startedAt) &&
+    optionalUtc(completedAt) &&
+    consistentState(status, conclusion, { createdAt, startedAt, completedAt }) &&
+    isPlainRecord(provenance) &&
+    provenance.sourceSystem === "github" &&
+    provenance.sourceObjectId === String(value.jobId) &&
+    provenance.sourceUrl === value.evidenceUrl &&
+    provenance.collector === "homer-github-workflow-job" &&
+    bounded(provenance.collectorVersion, 128) &&
+    utc(provenance.collectedAt) &&
+    bounded(provenance.deliveryId, 128)
+  );
+}
+
+function matchesActor(
+  observed: GitHubProviderActor | null,
+  current: GitHubProviderActor | null,
+): boolean {
+  return observed === null || (observed.id === current?.id && observed.login === current.login);
+}
+
 const refuse = (reason: string): GitHubJobMappingResult => ({ outcome: "refused", reason });
 
 /** Only returns a candidate observation after transport authentication. */
@@ -150,9 +223,10 @@ export function mapWorkflowJobWebhook(
     repository.full_name !== context.repository
   )
     return refuse("repository_mismatch");
-  if (!["queued", "in_progress", "completed"].includes(root.action as string))
-    return { outcome: "ignored", reason: "unsupported_action" };
+  if (!validStatus(root.action)) return { outcome: "ignored", reason: "unsupported_action" };
   const job = object(root.workflow_job);
+  const conclusion = job?.conclusion ?? null;
+  const headSha = job?.head_sha ?? null;
   if (
     !job ||
     !id(job.id) ||
@@ -160,20 +234,18 @@ export function mapWorkflowJobWebhook(
     !(job.run_attempt === undefined || optionalId(job.run_attempt)) ||
     !bounded(job.name, 200) ||
     job.status !== root.action ||
-    !optionalConclusion(job.conclusion ?? null) ||
-    !optionalSha(job.head_sha ?? null) ||
+    !optionalConclusion(conclusion) ||
+    !optionalSha(headSha) ||
     runnerRef(job.runner_id) === undefined ||
-    runnerRef(job.runner_group_id) === undefined ||
-    !optionalUtc(job.created_at ?? null) ||
-    !optionalUtc(job.started_at ?? null) ||
-    !optionalUtc(job.completed_at ?? null)
+    runnerRef(job.runner_group_id) === undefined
   )
     return refuse("invalid_job_evidence");
-  if (root.action !== "completed" && job.conclusion != null)
-    return refuse("inconsistent_job_state");
-  if (root.action === "completed" && job.completed_at == null)
+  const times = jobTimes(job);
+  if (!times) return refuse("invalid_job_evidence");
+  if (root.action === "completed" && times.completedAt === null)
     return refuse("missing_completion_time");
-  const evidenceUrl = `https://github.com/${context.repository}/actions/runs/${job.run_id}/job/${job.id}`;
+  if (!consistentState(root.action, conclusion, times)) return refuse("inconsistent_job_state");
+  const evidenceUrl = jobUrl(context.repository, job.run_id, job.id);
   if (job.html_url !== evidenceUrl) return refuse("job_url_mismatch");
   return {
     outcome: "mapped",
@@ -186,14 +258,12 @@ export function mapWorkflowJobWebhook(
       runAttempt: id(job.run_attempt) ? job.run_attempt : null,
       workflowId: null,
       jobName: job.name,
-      status: root.action as GitHubJobObservation["status"],
-      conclusion: (job.conclusion ?? null) as string | null,
-      headSha: (job.head_sha ?? null) as string | null,
+      status: root.action,
+      conclusion,
+      headSha,
       runnerId: runnerRef(job.runner_id) ?? null,
       runnerGroupId: runnerRef(job.runner_group_id) ?? null,
-      createdAt: (job.created_at ?? null) as string | null,
-      startedAt: (job.started_at ?? null) as string | null,
-      completedAt: (job.completed_at ?? null) as string | null,
+      ...times,
       originalActor: null,
       triggeringActor: null,
       evidenceUrl,
@@ -216,10 +286,11 @@ export function mapWorkflowJobWebhook(
  * The caller handles authorization, HTTP pagination/rate limits and append receipts.
  */
 export function enrichWorkflowJob(
-  observation: GitHubJobObservation,
+  observation: unknown,
   runInput: unknown,
   jobInput: unknown,
 ): GitHubJobEnrichmentResult {
+  if (!validObservation(observation)) return { outcome: "refused", reason: "invalid_observation" };
   const run = object(runInput);
   const job = object(jobInput);
   const runRepo = object(run?.repository);
@@ -233,9 +304,12 @@ export function enrichWorkflowJob(
     job.run_id !== observation.workflowRunId ||
     job.id !== observation.jobId ||
     !id(run.run_attempt) ||
-    !id(run.workflow_id)
+    !id(run.workflow_id) ||
+    (observation.workflowId !== null && observation.workflowId !== run.workflow_id)
   )
     return { outcome: "refused", reason: "enrichment_identity_mismatch" };
+  if (job.html_url !== undefined && job.html_url !== observation.evidenceUrl)
+    return { outcome: "refused", reason: "job_url_mismatch" };
   if (observation.runAttempt !== null && observation.runAttempt !== run.run_attempt)
     return { outcome: "refused", reason: "enrichment_attempt_mismatch" };
   if (job.run_attempt != null && job.run_attempt !== run.run_attempt)
@@ -250,8 +324,15 @@ export function enrichWorkflowJob(
   if (original === undefined || triggering === undefined)
     return { outcome: "refused", reason: "invalid_enrichment_actor" };
   if (
-    !optionalSha(run.head_sha ?? null) ||
-    (observation.headSha !== null && run.head_sha !== observation.headSha)
+    !matchesActor(observation.originalActor, original) ||
+    !matchesActor(observation.triggeringActor, triggering)
+  )
+    return { outcome: "refused", reason: "enrichment_actor_mismatch" };
+  const headSha = run.head_sha ?? null;
+  if (
+    !optionalSha(headSha) ||
+    (observation.headSha !== null && headSha !== observation.headSha) ||
+    (job.head_sha !== undefined && (!optionalSha(job.head_sha) || job.head_sha !== headSha))
   )
     return { outcome: "refused", reason: "enrichment_sha_mismatch" };
   const apiRunner = runnerRef(job.runner_id);
@@ -265,30 +346,46 @@ export function enrichWorkflowJob(
       apiRunnerGroup !== observation.runnerGroupId)
   )
     return { outcome: "refused", reason: "enrichment_runner_mismatch" };
-  if (
-    !optionalUtc(job.created_at ?? null) ||
-    !optionalUtc(job.started_at ?? null) ||
-    !optionalUtc(job.completed_at ?? null)
-  )
-    return { outcome: "refused", reason: "invalid_enrichment_timestamps" };
-  if (
-    !["queued", "in_progress", "completed"].includes(job.status as string) ||
-    !optionalConclusion(job.conclusion ?? null)
-  )
+  const times = jobTimes(job);
+  if (!times) return { outcome: "refused", reason: "invalid_enrichment_timestamps" };
+  const conclusion = job.conclusion ?? null;
+  if (!validStatus(job.status) || !optionalConclusion(conclusion))
     return { outcome: "refused", reason: "invalid_enrichment_status" };
-  if (job.status !== "completed" && job.conclusion != null)
+  if (!consistentState(job.status, conclusion, times))
     return { outcome: "refused", reason: "inconsistent_enrichment_state" };
   // Preserve webhook state/timestamps; API is a separate read that can be newer.
   // Do not silently overwrite already admitted immutable Activity Event evidence.
   return {
     outcome: "enriched",
     observation: {
-      ...structuredClone(observation),
+      version: 1,
+      repositoryId: observation.repositoryId,
+      repository: observation.repository,
+      workflowRunId: observation.workflowRunId,
+      jobId: observation.jobId,
       runAttempt: run.run_attempt,
       workflowId: run.workflow_id,
-      headSha: observation.headSha ?? ((run.head_sha ?? null) as string | null),
+      jobName: observation.jobName,
+      status: observation.status,
+      conclusion: observation.conclusion,
+      headSha,
+      runnerId: observation.runnerId,
+      runnerGroupId: observation.runnerGroupId,
+      createdAt: observation.createdAt,
+      startedAt: observation.startedAt,
+      completedAt: observation.completedAt,
       originalActor: original,
       triggeringActor: triggering,
+      evidenceUrl: observation.evidenceUrl,
+      provenance: {
+        sourceSystem: observation.provenance.sourceSystem,
+        sourceObjectId: observation.provenance.sourceObjectId,
+        sourceUrl: observation.provenance.sourceUrl,
+        collector: observation.provenance.collector,
+        collectorVersion: observation.provenance.collectorVersion,
+        collectedAt: observation.provenance.collectedAt,
+        deliveryId: observation.provenance.deliveryId,
+      },
     },
   };
 }
