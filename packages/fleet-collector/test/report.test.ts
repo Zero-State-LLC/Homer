@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { MAX_FLEET_REPORT_BYTES, validateFleetReport } from "@zs-home/shared-contracts";
 import { buildFleetReport, initialState, poll } from "../src/index.js";
+import { MAX_QUEUE } from "../src/runtime/index.js";
 import { alertsBody, config, ok, range, read } from "./fixture.js";
 
 const NOW = Date.parse("2026-11-24T18:00:00Z");
@@ -42,6 +43,31 @@ describe("building a Fleet Report", () => {
     if (!second.ok) throw new Error(second.errors.join("\n"));
     expect(second.report.events).toEqual(polled.events.slice(100));
     expect(second.report.diagnostics).toEqual([]);
+  });
+
+  it("derives queue_full from the live queue even without another poll", () => {
+    const polled = poll({
+      config,
+      state: initialState(),
+      read: read({ alerts: ok(alertsBody(range(1, 1))) }),
+      now: NOW,
+      queueRoom: MAX_QUEUE,
+    });
+    const input = { reportId: REPORT_ID, collectedAt: NOW, snapshot: polled.snapshot };
+    const full = buildFleetReport({
+      ...input,
+      state: polled.state,
+      queue: Array.from({ length: MAX_QUEUE }, () => polled.events[0]!),
+    });
+    if (!full.ok) throw new Error(full.errors.join("\n"));
+    expect(full.report.diagnostics).toContainEqual({
+      code: "queue_full",
+      since: new Date(NOW).toISOString(),
+    });
+    const empty = buildFleetReport({ ...input, state: full.state, queue: [] });
+    if (!empty.ok) throw new Error(empty.errors.join("\n"));
+    expect(empty.report.diagnostics).toEqual([]);
+    expect(empty.state.present.queue_full).toBeUndefined();
   });
 
   it("refuses a report that carries an IPv4 or IPv6 address anywhere", () => {

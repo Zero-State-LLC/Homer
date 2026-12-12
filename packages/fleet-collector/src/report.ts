@@ -7,6 +7,9 @@ import {
 import { iso } from "./events.js";
 import { setPresent, type CollectorState, type PresentCode, type Snapshot } from "./poll.js";
 
+/** The queue holds at most this many events. */
+export const MAX_QUEUE = 10_000;
+
 /** A Fleet Report carries at most this many events. */
 export const MAX_REPORT_EVENTS = 100;
 
@@ -24,7 +27,7 @@ export interface ReportInput {
 export interface ReportBuilt {
   ok: true;
   report: FleetReport;
-  /** With `events_backlog` worked out for this report. */
+  /** With queue diagnostics worked out for this report. */
   state: CollectorState;
 }
 export interface ReportRefused {
@@ -43,19 +46,25 @@ const PRESENT_ORDER: PresentCode[] = ["version_changed", "events_backlog", "queu
  */
 export function buildFleetReport(input: ReportInput): ReportResult {
   const events = input.queue.slice(0, MAX_REPORT_EVENTS);
-  const present = setPresent(
+  const collectedAt = iso(input.collectedAt);
+  const backlog = setPresent(
     input.state.present,
     "events_backlog",
     input.queue.length > MAX_REPORT_EVENTS,
-    iso(input.collectedAt),
+    collectedAt,
   );
+  const present = setPresent(backlog, "queue_full", input.queue.length >= MAX_QUEUE, collectedAt);
   const report: FleetReport = {
     contract: "home.fleet-report/v1",
     reportId: input.reportId,
     collector: { name: "fleet-collector", version: BUILD_VERSION },
-    collectedAt: iso(input.collectedAt),
+    collectedAt,
     sparkdash: input.snapshot.sparkdash,
-    machines: input.snapshot.machines,
+    machines: input.snapshot.machines.map((machine) => {
+      if (machine.state !== "stale") return machine;
+      const { observedState, ...rest } = machine;
+      return { ...rest, state: observedState };
+    }),
     diagnostics: [
       ...input.state.held,
       ...PRESENT_ORDER.flatMap((code) => {
