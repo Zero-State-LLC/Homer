@@ -64,10 +64,27 @@ fetch() {
   } < "$tmp/response"
 }
 
+repo_readable() {
+  local result=0 protocol status header
+  gh api "repos/$repo" --include > "$tmp/repo" 2>/dev/null || result=$?
+  {
+    IFS=' ' read -r protocol status header || return 1
+    status="${status%$'\r'}"
+    [[ "$protocol" == HTTP/* && "$result" == 0 && "$status" == 200 ]]
+  } < "$tmp/repo"
+}
+
 status=0
 fetch "$commit" || status=$?
 case "$status" in
-  1) echo "error: upstream at pinned commit is missing the schema (HTTP 404)" >&2; exit 1 ;;
+  1)
+    if repo_readable; then
+      echo "error: upstream at pinned commit is missing the schema (HTTP 404)" >&2
+      exit 1
+    fi
+    echo "UNCHECKED: cannot read $repo with the current gh login" >&2
+    exit 2
+    ;;
   2) echo "UNCHECKED: cannot read $repo with the current gh login" >&2; exit 2 ;;
 esac
 [[ "$(sha256sum < "$tmp/schema" | cut -d' ' -f1)" == "$want" ]] || { echo "error: upstream at pinned commit differs from snapshot" >&2; exit 1; }

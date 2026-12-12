@@ -14,8 +14,21 @@ cat > "$tmp/gh" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 [[ "$1" == api && "$3" == --include ]]
+if [[ "$2" != */contents/* ]]; then
+  case "$SCHEMA_SCENARIO" in
+    private-404)
+      printf 'HTTP/2.0 404 Not Found\nContent-Type: application/json\n\n'
+      printf '%s\n' 'gh: Not Found (HTTP 404)' >&2
+      exit 1
+      ;;
+    *)
+      printf 'HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n\r\n{}\n'
+      exit 0
+      ;;
+  esac
+fi
 scenario=equal
-if [[ "$2" == *'?ref=main' || "$SCHEMA_SCENARIO" == pinned-missing ]]; then
+if [[ "$2" == *'?ref=main' || "$SCHEMA_SCENARIO" == pinned-missing || "$SCHEMA_SCENARIO" == private-404 ]]; then
   scenario="$SCHEMA_SCENARIO"
 fi
 case "$scenario" in
@@ -24,7 +37,7 @@ case "$scenario" in
     cat "$SCHEMA_FIXTURE"
     ;;
   drift) printf 'HTTP/2.0 200 OK\n\n{}\n' ;;
-  missing|pinned-missing)
+  missing|pinned-missing|private-404)
     printf 'HTTP/2.0 404 Not Found\nContent-Type: application/json\n\n'
     printf '%s\n' 'gh: Not Found (HTTP 404)' >&2
     exit 1
@@ -57,6 +70,7 @@ check equal 0 'ok: upstream main unchanged'
 check drift 1 'DRIFT: upstream main changed'
 check missing 1 'DRIFT: upstream main is missing the schema (HTTP 404)'
 check pinned-missing 1 'error: upstream at pinned commit is missing the schema (HTTP 404)'
+check private-404 2 'UNCHECKED: cannot read'
 check forbidden 2 'UNCHECKED: cannot read the schema on'
 check transport 2 'UNCHECKED: cannot read the schema on'
 
