@@ -135,4 +135,33 @@ describe("GitHub merged PR mapping", () => {
     expect(result.event.actor.sourceAccount).toBe("github:merge-bot[bot]");
     expect(result.event).not.toHaveProperty("projectId");
   });
+
+  it.each([".", "..", "a".repeat(101)])(
+    "rejects invalid Repository name %s before mapping",
+    (name) => {
+      const repository = `Zero-State-LLC/${name}`;
+      expect(mapMergedPullRequest(fixture(), { ...context, repository })).toEqual({
+        outcome: "refused",
+        reason: "invalid_context",
+      });
+    },
+  );
+  it.each([
+    "yesterday",
+    "2026-02-30T12:00:00Z",
+    "2026-11-20T20:00:00+00:00",
+    "2026-11-20T24:00:00Z",
+  ])("refuses invalid collection time %s even for an unmerged PR", (collectedAt) => {
+    for (const pr of [fixture(), { ...fixture(), merged: false, merged_at: null }])
+      expect(mapMergedPullRequest(pr, { ...context, collectedAt })).toEqual({
+        outcome: "refused",
+        reason: "invalid_context",
+      });
+  });
+  it("accepts the Activity Event contract's fractional UTC precision", () => {
+    expect(
+      mapMergedPullRequest(fixture(), { ...context, collectedAt: "2026-11-20T20:00:00.123456789Z" })
+        .outcome,
+    ).toBe("mapped");
+  });
 });

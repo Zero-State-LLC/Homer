@@ -313,3 +313,149 @@ it("refuses to attach a run attempt that neither the webhook nor the job record 
     observation: { runAttempt: 2, triggeringActor: { id: 20 } },
   });
 });
+
+it.each([".", "..", "a".repeat(101)])("refuses an invalid Repository name %s", (name) => {
+  expect(
+    mapWorkflowJobWebhook(payload(), { ...ctx, repository: `Zero-State-LLC/${name}` }),
+  ).toEqual({
+    outcome: "refused",
+    reason: "invalid_context",
+  });
+});
+
+it("requires lowercase SHAs and matching job evidence when supplied", () => {
+  const input = payload();
+  const upper = headSha.toUpperCase();
+  expect(
+    mapWorkflowJobWebhook(
+      { ...input, workflow_job: { ...input.workflow_job, head_sha: upper } },
+      ctx,
+    ).outcome,
+  ).toBe("refused");
+  const before = mapped();
+  expect(
+    enrichWorkflowJob({ ...before, headSha: null }, { ...run(), head_sha: upper }, job()).outcome,
+  ).toBe("refused");
+  for (const patch of [
+    { head_sha: upper },
+    { head_sha: "b".repeat(40) },
+    { head_sha: null },
+    { head_sha: "short" },
+    { html_url: null },
+    { html_url: before.evidenceUrl + "/other" },
+  ]) {
+    expect(enrichWorkflowJob(before, run(), { ...job(), ...patch }).outcome).toBe("refused");
+  }
+  expect(
+    enrichWorkflowJob(before, run(), { ...job(), head_sha: headSha, html_url: before.evidenceUrl })
+      .outcome,
+  ).toBe("enriched");
+});
+
+it.each(["queued", "in_progress", "completed"] as const)(
+  "accepts consistent %s evidence from both sources",
+  (status) => {
+    const input = payload(status);
+    const before = mapped(input);
+    expect(
+      enrichWorkflowJob(before, run(), { ...input.workflow_job, run_attempt: 2 }),
+    ).toMatchObject({
+      outcome: "enriched",
+      observation: { status, runAttempt: 2, completedAt: before.completedAt },
+    });
+  },
+);
+
+const time = "2026-11-22T19:00:20Z";
+it.each([
+  ["queued", { started_at: time }],
+  ["queued", { completed_at: time }],
+  ["in_progress", { completed_at: time }],
+  ["in_progress", { conclusion: "failure" }],
+  ["completed", { conclusion: null }],
+  ["completed", { completed_at: null }],
+  ["completed", { created_at: time }],
+  ["completed", { started_at: "2026-11-22T19:00:30.001Z" }],
+  ["completed", { started_at: null, completed_at: "2026-11-22T18:59:59Z" }],
+] as const)("refuses contradictory %s evidence %j in both sources", (status, patch) => {
+  const input = payload(status);
+  const workflow_job = { ...input.workflow_job, ...patch };
+  expect(mapWorkflowJobWebhook({ ...input, workflow_job }, ctx).outcome).toBe("refused");
+  expect(enrichWorkflowJob(mapped(), run(), { ...workflow_job, run_attempt: 2 }).outcome).toBe(
+    "refused",
+  );
+});
+
+it("accepts equal instants and preserves earlier webhook state across a later API read", () => {
+  const input = payload("in_progress");
+  const before = mapped({
+    ...input,
+    workflow_job: { ...input.workflow_job, started_at: "2026-11-22T19:00:00.000Z" },
+  });
+  expect(
+    enrichWorkflowJob(before, run(), { ...job(), completed_at: job().started_at }),
+  ).toMatchObject({
+    outcome: "enriched",
+    observation: { status: "in_progress", completedAt: null },
+  });
+});
+
+it("refuses malformed Observations before reading enrichment", () => {
+  const before = mapped();
+  for (const observation of [
+    null,
+    [],
+    Object.create(before),
+    { ...before, version: 2 },
+    { ...before, repositoryId: 0 },
+    { ...before, repository: "Zero-State-LLC/.." },
+    { ...before, workflowRunId: -1 },
+    { ...before, jobId: Number.MAX_SAFE_INTEGER + 1 },
+    { ...before, evidenceUrl: before.evidenceUrl + "/other" },
+    { ...before, provenance: null },
+    { ...before, provenance: { ...before.provenance, sourceUrl: "wrong" } },
+    { ...before, status: "queued" },
+    { ...before, conclusion: null },
+    { ...before, startedAt: "invalid" },
+    { ...before, runnerId: -1 },
+    { ...before, originalActor: { id: 0, login: "invalid" } },
+  ] as unknown[]) {
+    expect(enrichWorkflowJob(observation, run(), job())).toEqual({
+      outcome: "refused",
+      reason: "invalid_observation",
+    });
+  }
+});
+
+it("copies only allowed Observation and Provenance fields, including on repeated enrichment", () => {
+  const before = mapped();
+  const extra = {
+    ...before,
+    privateNotes: "omit",
+    provenance: { ...before.provenance, extra: "omit" },
+  };
+  const result = enrichWorkflowJob(extra, run(), job());
+  expect(result).toEqual(enrichWorkflowJob(before, run(), job()));
+  if (result.outcome !== "enriched") throw new Error("expected enrichment");
+  expect(result.observation.provenance).not.toBe(extra.provenance);
+  expect(enrichWorkflowJob(result.observation, run(), job())).toEqual(result);
+});
+
+it("refuses to change or erase previously observed workflow and actor evidence", () => {
+  const before = {
+    ...mapped(),
+    workflowId: run().workflow_id,
+    originalActor: run().actor,
+    triggeringActor: run().triggering_actor,
+  };
+  for (const patch of [
+    { workflow_id: 404 },
+    { actor: null },
+    { triggering_actor: null },
+    { actor: { ...run().actor, id: 11 } },
+    { actor: { ...run().actor, login: "changed" } },
+    { triggering_actor: { ...run().triggering_actor, id: 21 } },
+    { triggering_actor: { ...run().triggering_actor, login: "changed" } },
+  ])
+    expect(enrichWorkflowJob(before, { ...run(), ...patch }, job()).outcome).toBe("refused");
+});
