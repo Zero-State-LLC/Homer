@@ -1,4 +1,4 @@
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { askJevForRiskTier, readWorkRequestPolicy, type JevFetch } from "@zs-home/shared-contracts";
 import { emitWorkRequest } from "./emit.js";
@@ -70,13 +70,14 @@ export async function runCli(
     return 2;
   }
   const repositoryRoot = resolve(host.cwd, parsed.flags["--repo"] ?? ".");
+  const home = host.env["HOME"];
   const storeDirectory =
     parsed.flags["--store"] ??
     host.env["HOMER_WORK_REQUEST_STORE"] ??
-    (host.env["HOME"] === undefined
-      ? undefined
-      : join(host.env["HOME"], ".local", "state", "homer", "work-requests"));
-  if (storeDirectory === undefined) {
+    (home !== undefined && isAbsolute(home)
+      ? join(home, ".local", "state", "homer", "work-requests")
+      : undefined);
+  if (storeDirectory === undefined || storeDirectory === "") {
     out.stderr("error: set HOMER_WORK_REQUEST_STORE or --store.\n");
     return 2;
   }
@@ -164,7 +165,9 @@ function parseArguments(
     const argument = argv[index] ?? "";
     if (argument.startsWith("--")) {
       const value = argv[index + 1];
-      if (!FLAGS.has(argument) || value === undefined || value.startsWith("--")) return undefined;
+      if (!FLAGS.has(argument) || value === undefined || value === "" || value.startsWith("--")) {
+        return undefined;
+      }
       flags[argument] = value;
       index += 1;
     } else {

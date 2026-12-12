@@ -2,9 +2,16 @@ import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { JevFetch } from "@zs-home/shared-contracts";
+import { toWorkPacket, validateWorkRequest, type JevFetch } from "@zs-home/shared-contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { runCli, type CliHost, type Runner } from "../src/index.js";
+import {
+  asciiJson,
+  judgePacket,
+  runCli,
+  type CliHost,
+  type Runner,
+  type RunResult,
+} from "../src/index.js";
 import { contractsFixture, repositoryRoot } from "./fixtures.js";
 
 // Built at run time so no credential-shaped literal sits in the tree.
@@ -33,6 +40,9 @@ const jevOutput = {
 let store: string;
 let calls: { url: string; authorization: string | undefined }[];
 let linearStatus: number;
+let linearPayload: unknown;
+let ghResult: RunResult;
+let opResult: RunResult;
 let runs: string[][];
 /** What `git show <ref>:<path>` answers, keyed by `<ref>:<path>`. */
 let committed: Map<string, string>;
@@ -41,6 +51,9 @@ beforeEach(async () => {
   store = await mkdtemp(join(tmpdir(), "work-request-cli-"));
   calls = [];
   linearStatus = 200;
+  linearPayload = { data: { issue: linearIssue } };
+  ghResult = { code: 0, stdout: JSON.stringify(githubIssue), stderr: "" };
+  opResult = { code: 0, stdout: `${LINEAR_KEY}\n`, stderr: "" };
   runs = [];
   committed = new Map([
     [`origin/main:${POLICY}`, homerPolicy],
@@ -53,6 +66,27 @@ afterEach(async () => {
 });
 
 describe("work-request CLI", () => {
+  it.each(["linear:ZER-62", "github:zero-state-llc/homer#59", "manual:nightly-flags"])(
+    "maps the emitted %s to the judge's Work Packet at intake",
+    async (source) => {
+      const result = await cli([source]);
+      expect(result.code).toBe(0);
+      const request = validateWorkRequest(JSON.parse(result.stdout));
+      if (!request.ok) throw new Error(request.errors.join(", "));
+      const now = new Date("2026-11-25T06:00:00Z");
+      const packet = toWorkPacket(request.value, now);
+      expect(packet).toMatchObject({
+        stage: "intake",
+        source,
+        done_when: request.value.doneWhen,
+        test_command: request.value.testCommand,
+      });
+      const model = "anthropic/claude-opus-5.5";
+      const json = asciiJson(judgePacket(request.value, model, now));
+      expect(JSON.parse(json)).toEqual({ ...packet, author_model: model });
+    },
+  );
+
   it("emits a Linear Task, then prints the same bytes on a retry without asking Jev", async () => {
     const first = await cli(["linear:ZER-62"]);
     expect(first.code).toBe(0);
@@ -77,6 +111,38 @@ describe("work-request CLI", () => {
     expect(JSON.parse(result.stdout)).toMatchObject({ source: "github:zero-state-llc/homer#59" });
   });
 
+  it.each([
+    ["gh: Not Found (HTTP 404)", 1, "source_not_found"],
+    ["gh: authentication failed (HTTP 401)", 2, "GitHub could not be read"],
+  ] as const)("classifies %s", async (stderr, code, message) => {
+    ghResult = { code: 1, stdout: "", stderr: `${stderr} ${LINEAR_KEY}` };
+    const result = await cli(["github:Zero-State-LLC/Homer#59"]);
+    expect(result.code).toBe(code);
+    expect(result.stderr).toContain(message);
+    expectNoCredential(result);
+    expect(await readdir(store)).toEqual([]);
+  });
+
+  it.each(["linear:ZER-0", "linear:ZER-062", "github:org/repo#0", "github:org/repo#059"])(
+    "refuses %s before reading the source",
+    async (source) => {
+      const result = await cli([source]);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain("source_malformed");
+      expect(calls).toEqual([]);
+      expect(runs.some(([command]) => command === "gh")).toBe(false);
+    },
+  );
+
+  it("refuses a redirect from ZER-999 to ZER-62 before asking Jev", async () => {
+    const result = await cli(["linear:ZER-999"]);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("source_not_found");
+    expect(result.stdout).toBe("");
+    expect(calls).toHaveLength(1);
+    expect(await readdir(store)).toEqual([]);
+  });
+
   it("reads credentials by 1Password reference and never prints them", async () => {
     const result = await cli(["linear:ZER-62"], {
       HOMER_LINEAR_API_KEY: undefined,
@@ -88,6 +154,52 @@ describe("work-request CLI", () => {
     expectNoCredential(result);
   });
 
+  it("keeps the quoted 1Password item and command output out of diagnostics", async () => {
+    const reference = "op://example/private item/credential";
+    opResult = {
+      code: 1,
+      stdout: LINEAR_KEY,
+      stderr: `failed to read "private item" ${reference} ${LINEAR_KEY}`,
+    };
+    const result = await cli(["linear:ZER-62"], { HOMER_LINEAR_API_KEY_REF: reference });
+    expect(result.code).toBe(2);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("HOMER_LINEAR_API_KEY is not configured");
+    expect(result.stderr).not.toContain("private item");
+    expectNoCredential(result);
+    expect(calls).toEqual([]);
+  });
+
+  it.each([
+    "file:///example",
+    "op://",
+    "op://vault/item",
+    "op://vault//field",
+    "op://vault/item/field\nother",
+  ])("refuses invalid reference %j before running op", async (reference) => {
+    const result = await cli(["linear:ZER-62"], { HOMER_LINEAR_API_KEY_REF: reference });
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain("HOMER_LINEAR_API_KEY is not configured");
+    expect(result.stderr).not.toContain(reference);
+    expect(runs.some(([command]) => command === "op")).toBe(false);
+    expect(calls).toEqual([]);
+  });
+
+  it.each(["environment", "1Password"])("refuses a multiline key from %s", async (origin) => {
+    const multiline = `${LINEAR_KEY}\r\n${CLOUDFLARE_TOKEN}`;
+    opResult.stdout = multiline;
+    const result = await cli(
+      ["linear:ZER-62"],
+      origin === "environment"
+        ? { HOMER_LINEAR_API_KEY: multiline }
+        : { HOMER_LINEAR_API_KEY_REF: "op://vault/item/field" },
+    );
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain("HOMER_LINEAR_API_KEY is not configured");
+    expectNoCredential(result);
+    expect(calls).toEqual([]);
+  });
+
   it("stops with exit 2 before reading anything when the store is missing", async () => {
     const result = await cli(["linear:ZER-62"], {
       HOMER_WORK_REQUEST_STORE: join(store, "missing"),
@@ -97,12 +209,126 @@ describe("work-request CLI", () => {
     expect(calls).toEqual([]);
   });
 
+  it.each([
+    { flags: ["--store", ""], env: {} },
+    { flags: ["--store="], env: {} },
+    { flags: [], env: { HOMER_WORK_REQUEST_STORE: "" } },
+    { flags: [], env: { HOMER_WORK_REQUEST_STORE: undefined, HOME: "" } },
+    { flags: [], env: { HOMER_WORK_REQUEST_STORE: undefined, HOME: "relative" } },
+  ])("refuses invalid store settings %o without using cwd", async ({ flags, env }) => {
+    // Make the unintended default writable so a missing directory cannot mask the bug.
+    const fallback = join(store, env.HOME ?? "", ".local/state/homer/work-requests");
+    await mkdir(fallback, { recursive: true });
+    const before = await readdir(store, { recursive: true });
+    const result = await cli(["linear:ZER-62", ...flags], env, store);
+    expect(result.code).toBe(2);
+    expect(result.stdout).toBe("");
+    expect(runs).toEqual([]);
+    expect(calls).toEqual([]);
+    expect(await readdir(store, { recursive: true })).toEqual(before);
+  });
+
+  it("uses the default store under an absolute HOME", async () => {
+    const directory = join(store, ".local/state/homer/work-requests");
+    await mkdir(directory, { recursive: true });
+    const result = await cli(["linear:ZER-62"], { HOMER_WORK_REQUEST_STORE: undefined });
+    expect(result.code).toBe(0);
+    expect(await readdir(directory)).toContain("WR-2026-11-23-zer-62.json");
+  });
+
   it("names a failing Linear read without the key", async () => {
     linearStatus = 401;
     const result = await cli(["linear:ZER-62"]);
     expect(result.code).toBe(2);
     expect(result.stderr).toContain("Linear could not be read: HTTP 401.");
     expectNoCredential(result);
+    expect(await readdir(store)).toEqual([]);
+  });
+
+  it.each(["RATELIMITED", "AUTHENTICATION_ERROR", "FORBIDDEN", "INTERNAL_SERVER_ERROR", "UNKNOWN"])(
+    "reports Linear %s over HTTP 200 without quoting the error",
+    async (code) => {
+      linearPayload = {
+        data: { issue: null },
+        errors: [{ path: ["issue"], message: `not found: ${LINEAR_KEY}`, extensions: { code } }],
+      };
+      const result = await cli(["linear:ZER-62"]);
+      expect(result.code).toBe(2);
+      expect(result.stderr).toContain("Linear could not be read");
+      expectNoCredential(result);
+      expect(await readdir(store)).toEqual([]);
+    },
+  );
+
+  it.each([
+    [null],
+    [42],
+    [[]],
+    [{}],
+    [{ data: null }],
+    [{ data: [] }],
+    [{ data: {} }],
+    [{ data: { issue: [] } }],
+    [{ data: { issue: null }, errors: {} }],
+    [
+      {
+        data: { issue: null },
+        errors: [{ path: ["issue", "project"], extensions: { code: "ENTITY_NOT_FOUND" } }],
+      },
+    ],
+    [
+      {
+        data: { issue: null },
+        errors: [
+          {
+            path: ["issue"],
+            message: "Entity not found: Issue",
+            extensions: { code: "FORBIDDEN" },
+          },
+        ],
+      },
+    ],
+    [{ data: { issue: linearIssue }, errors: [{ message: "partial failure" }] }],
+    [
+      {
+        data: { issue: null },
+        errors: [
+          { path: ["issue"], extensions: { code: "ENTITY_NOT_FOUND" } },
+          { message: "denied" },
+        ],
+      },
+    ],
+  ])("stops on a malformed or partial Linear response (#%#)", async (payload) => {
+    linearPayload = payload;
+    const result = await cli(["linear:ZER-62"]);
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain("Linear could not be read");
+    expect(result.stdout).toBe("");
+    expect(calls).toHaveLength(1);
+    expect(await readdir(store)).toEqual([]);
+  });
+
+  it.each([
+    { data: { issue: null } },
+    {
+      data: { issue: null },
+      errors: [{ path: ["issue"], extensions: { code: "ENTITY_NOT_FOUND" } }],
+    },
+    {
+      data: { issue: null },
+      errors: [
+        {
+          path: ["issue"],
+          message: "Entity not found: Issue",
+          extensions: { code: "INVALID_INPUT" },
+        },
+      ],
+    },
+  ])("refuses a missing Linear Task with exit 1 (#%#)", async (payload) => {
+    linearPayload = payload;
+    const result = await cli(["linear:ZER-62"]);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("source_not_found");
     expect(await readdir(store)).toEqual([]);
   });
 
@@ -203,6 +429,7 @@ describe("work-request CLI", () => {
     [[]],
     [["linear:ZER-62", "linear:ZER-63"]],
     [["linear:ZER-62", "--store"]],
+    [["linear:ZER-62", "--repo", ""]],
     [["--unknown", "x", "linear:ZER-62"]],
   ])("prints usage for %o", async (argv) => {
     const result = await cli(argv);
@@ -220,6 +447,7 @@ describe("work-request CLI", () => {
 async function cli(
   argv: readonly string[],
   env: Record<string, string | undefined> = {},
+  cwd = repositoryRoot,
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   let stdout = "";
   let stderr = "";
@@ -236,7 +464,7 @@ async function cli(
     fetch: stubFetch,
     run: stubRun,
     now: () => new Date("2026-11-24T16:00:00Z"),
-    cwd: repositoryRoot,
+    cwd,
   };
   const code = await runCli(argv, host, {
     stdout: (text) => {
@@ -252,7 +480,7 @@ async function cli(
 const stubFetch: JevFetch = (url, init) => {
   calls.push({ url, authorization: init.headers["Authorization"] });
   if (url.startsWith("https://api.linear.app/")) {
-    return Promise.resolve(reply(linearStatus, { data: { issue: linearIssue } }));
+    return Promise.resolve(reply(linearStatus, linearPayload));
   }
   return Promise.resolve(reply(200, { success: true, result: jevOutput }));
 };
@@ -260,10 +488,10 @@ const stubFetch: JevFetch = (url, init) => {
 const stubRun: Runner = (command, args) => {
   runs.push([command, ...args]);
   if (command === "op") {
-    return Promise.resolve({ code: 0, stdout: `${LINEAR_KEY}\n`, stderr: "" });
+    return Promise.resolve(opResult);
   }
   if (command === "gh") {
-    return Promise.resolve({ code: 0, stdout: JSON.stringify(githubIssue), stderr: "" });
+    return Promise.resolve(ghResult);
   }
   if (command === "git") {
     // git -C <root> show <ref>:<path>, answered the way git words its errors.
