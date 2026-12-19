@@ -39,9 +39,8 @@ if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
     sys.exit("error: pin commit is not a full SHA")
 if not isinstance(files, dict) or not files:
     sys.exit("error: pin files must be a non-empty object")
-if "scripts/check-agents-md.sh" not in files:
-    sys.exit("error: pin is missing scripts/check-agents-md.sh")
 
+entries = []
 for path, digest in files.items():
     if (not isinstance(path, str) or not path or path.startswith("/")
             or any(part in ("", ".", "..") for part in path.split("/"))
@@ -53,7 +52,11 @@ for path, digest in files.items():
     if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
         sys.exit(f"error: pin digest for {path} is not a SHA-256")
     url = f"https://raw.githubusercontent.com/{repo}/{commit}/{quote(path)}"
-    sys.stdout.buffer.write(("\0".join((path, digest, str(dest), url)) + "\0").encode("utf-8"))
+    entries.append((path, digest, str(dest), url))
+if "scripts/check-agents-md.sh" not in files:
+    sys.exit("error: pin is missing scripts/check-agents-md.sh")
+for row in entries:
+    sys.stdout.buffer.write(("\0".join(row) + "\0").encode("utf-8"))
 PY
 
 fetch_file() {
