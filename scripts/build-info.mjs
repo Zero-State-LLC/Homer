@@ -32,8 +32,13 @@ function runGit(cwd, args) {
     cwd,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],
-    // Reading status must not take the index lock another git may hold.
-    env: { ...env, GIT_OPTIONAL_LOCKS: "0" },
+    env: {
+      ...env,
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_NOSYSTEM: "1",
+      // Reading status must not take the index lock another git may hold.
+      GIT_OPTIONAL_LOCKS: "0",
+    },
   });
 }
 
@@ -96,7 +101,11 @@ export function writeBuildInfo(rootDir, git = runGit) {
       writeFileSync(temporary, text);
       renameSync(temporary, target);
     } catch (error) {
-      rmSync(temporary, { force: true });
+      try {
+        rmSync(temporary, { force: true });
+      } catch {
+        // Preserve the original write or rename error.
+      }
       throw error;
     }
   }

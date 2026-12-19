@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BUILD_INFO_PATH, buildInfo, readGit, render, writeBuildInfo } from "./build-info.mjs";
@@ -122,6 +122,22 @@ test("writing twice leaves the file untouched when nothing changed", (t) => {
   assert.match(readFileSync(join(dir, BUILD_INFO_PATH), "utf8"), /0\.1\.0\+a1b2c3d\.dirty/);
 });
 
+test("a failed rename removes the temporary build file", (t) => {
+  const dir = workspace(t);
+  const target = join(dir, BUILD_INFO_PATH);
+  mkdirSync(target, { recursive: true });
+  assert.throws(() => writeBuildInfo(dir, fakeGit(dir)), { syscall: "rename" });
+  assert.equal(existsSync(`${target}.${process.pid}.tmp`), false);
+});
+
+test("a cleanup failure preserves the original write error", (t) => {
+  const dir = workspace(t);
+  const path = `${join(dir, BUILD_INFO_PATH)}.${process.pid}.tmp`;
+  // Both writing a file and removing it as a file fail on a directory.
+  mkdirSync(path, { recursive: true });
+  assert.throws(() => writeBuildInfo(dir, fakeGit(dir)), { syscall: "open", path });
+});
+
 test("real git: clean, changed, untracked, ignored, and no repository", (t) => {
   try {
     execFileSync("git", ["--version"], { stdio: "ignore" });
@@ -148,7 +164,7 @@ test("real git: clean, changed, untracked, ignored, and no repository", (t) => {
   assert.equal(buildInfo(dir).buildVersion, `0.1.0+${head}.dirty`);
 });
 
-test("real git ignores an inherited Git directory and work tree", (t) => {
+test("real git ignores an inherited Git directory, work tree and global excludes", (t) => {
   try {
     execFileSync("git", ["--version"], { stdio: "ignore" });
   } catch {
@@ -164,6 +180,9 @@ test("real git ignores an inherited Git directory and work tree", (t) => {
   }
 
   const head = gitIn(dir, "rev-parse", "HEAD").slice(0, 7);
+  const home = temporary(t);
+  writeFileSync(join(home, ".gitconfig"), "[core]\n\texcludesFile = ~/ignore\n");
+  writeFileSync(join(home, "ignore"), "local.ts\n");
   const moduleUrl = new URL("./build-info.mjs", import.meta.url).href;
   const readCheckout = () =>
     JSON.parse(
@@ -172,17 +191,22 @@ test("real git ignores an inherited Git directory and work tree", (t) => {
         [
           "--input-type=module",
           "--eval",
-          `import { readGit } from ${JSON.stringify(moduleUrl)};
-console.log(JSON.stringify(readGit(process.cwd())));`,
+          `import { writeFileSync } from "node:fs";
+import { readGit } from ${JSON.stringify(moduleUrl)};
+writeFileSync(1, JSON.stringify(readGit(process.cwd())));`,
         ],
         {
           cwd: dir,
           encoding: "utf8",
-          env: { ...process.env, GIT_DIR: join(other, ".git"), GIT_WORK_TREE: dir },
+          stdio: ["ignore", "pipe", "inherit"],
+          env: { ...process.env, HOME: home, GIT_DIR: join(other, ".git"), GIT_WORK_TREE: dir },
         },
       ),
     );
   assert.deepEqual(readCheckout(), { commit: head, dirty: false });
+  writeFileSync(join(dir, "local.ts"), "export {};\n");
+  assert.deepEqual(readCheckout(), { commit: head, dirty: true });
+  rmSync(join(dir, "local.ts"));
   writeFileSync(join(dir, "package.json"), readFileSync(join(other, "package.json")));
   assert.deepEqual(readCheckout(), { commit: head, dirty: true });
 });

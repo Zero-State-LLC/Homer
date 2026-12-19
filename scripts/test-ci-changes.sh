@@ -103,6 +103,12 @@ edit_ts() { echo 'export const a = 1;' >src/a.ts; }
 pr code edit_ts
 expect "TypeScript change" true "$tmp/code"
 
+docs_sha="$(git -C "$tmp/docs-only" rev-parse HEAD)"
+GIT_DIR="$tmp/docs-only/.git" GIT_WORK_TREE="$tmp/docs-only" \
+  expect "inherited Git checkout cannot fake a matching SHA" true "$tmp/code" pull_request "$docs_sha"
+GIT_OBJECT_DIRECTORY="$tmp/code/.git/objects" \
+  expect "inherited object directory cannot hide a docs merge" false "$tmp/docs-only" pull_request "$docs_sha"
+
 mixed() { echo more >>README.md && echo 'export const a = 1;' >src/a.ts; }
 pr mixed mixed
 expect "Markdown and TypeScript" true "$tmp/mixed"

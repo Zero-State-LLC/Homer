@@ -50,6 +50,12 @@ if [[ "$event" != pull_request ]]; then
   emit true "Event \`${event:-unset}\` is not a pull request. Every other event runs everything."
 fi
 
+# Resolve HEAD, its parents and the diff in this checkout, regardless of the caller's Git settings.
+for name in "${!GIT_@}"; do
+  unset "$name"
+done
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+
 if [[ -z "${GITHUB_SHA:-}" || "$(git rev-parse HEAD 2>/dev/null)" != "$GITHUB_SHA" ]]; then
   emit true "HEAD is not the pull request merge commit (GITHUB_SHA)."
 fi
