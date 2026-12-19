@@ -2,8 +2,8 @@ import {
   BUILD_VERSION,
   validateActivityEvent,
   type ActivityEvent,
-  isRecord,
 } from "@zs-home/shared-contracts/workers";
+import { isPlainRecord, utc, validRepo } from "./validation.js";
 
 export interface GitHubCollectionContext {
   repositoryId: number;
@@ -17,7 +17,7 @@ export type MappingResult =
   | { outcome: "refused"; reason: string };
 
 function record(value: unknown): Record<string, unknown> | undefined {
-  return isRecord(value) ? value : undefined;
+  return isPlainRecord(value) ? value : undefined;
 }
 function positiveId(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
@@ -32,8 +32,8 @@ export function mapMergedPullRequest(
   if (
     !context ||
     !positiveId(context.repositoryId) ||
-    typeof context.repository !== "string" ||
-    !/^Zero-State-LLC\/[A-Za-z0-9._-]+$/.test(context.repository) ||
+    !validRepo(context.repository) ||
+    !utc(context.collectedAt, "nanoseconds") ||
     (context.projectId !== undefined &&
       (typeof context.projectId !== "string" || !/^project:[a-z0-9-]+$/.test(context.projectId)))
   )
