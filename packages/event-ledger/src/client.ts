@@ -76,7 +76,14 @@ export function openEventLedger(namespace: DurableObjectNamespace<EventLedgerObj
       while (entries.length < through) {
         const fromSequence = entries.length + 1;
         if (pages >= MAX_HISTORY_PAGES)
-          throw new EventLedgerIntegrityError({ sequence: fromSequence, reason: "sequence_gap" });
+          throw new EventLedgerStorageError(
+            Object.assign(
+              new RangeError(
+                `Event ledger history exceeded ${String(MAX_HISTORY_PAGES)} pages at sequence ${String(fromSequence)}`,
+              ),
+              { code: "history_page_limit_exceeded" },
+            ),
+          );
         pages += 1;
         const page = await call(() => stub.readHistory({ fromSequence, throughSequence: through }));
         if (!Array.isArray(page))

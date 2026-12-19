@@ -314,8 +314,11 @@ it("bounds total page iterations when the RPC exceeds the history page cap", asy
   );
   const ledger = client({ head: readHead, readHistory });
   await expect(ledger.readHistory()).rejects.toMatchObject({
-    name: "EventLedgerIntegrityError",
-    failure: { sequence: 1001, reason: "sequence_gap" },
+    name: "EventLedgerStorageError",
+    cause: {
+      name: "RangeError",
+      code: "history_page_limit_exceeded",
+    },
   });
   expect(readHistory).toHaveBeenCalledTimes(1000);
 });
