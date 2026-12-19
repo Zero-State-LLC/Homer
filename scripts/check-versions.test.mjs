@@ -10,11 +10,14 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import * as checkVersions from "./check-versions.mjs";
 import {
   CONTRACTS_DIR,
   checkChangelog,
@@ -27,6 +30,7 @@ import {
   repositoryRoot,
   workspaceDirectories,
 } from "./check-versions.mjs";
+import * as versionScript from "./version.mjs";
 import { VersionRefused, planVersion, writePlan } from "./version.mjs";
 import { releaseNotes } from "./release-notes.mjs";
 
@@ -381,10 +385,16 @@ test("a hand-typed Collector version in src fails, naming the file and line", (t
   file("packages/b/src/constants.mjs", "export const COLLECTOR_VERSION = '0.1.0';\n");
   file("packages/b/src/types.ts", 'export type T = { collectorVersion?: "0.1.0" };\n');
   file("packages/b/src/template.js", "export const v = { collectorVersion: `1.${0}` };\n");
+  file("packages/a/src/quoted.ts", 'export const v = { "collectorVersion": "1.0.0" };\n');
+  file("packages/a/src/bracket.ts", 'obj["collectorVersion"] = "1.0.0";\n');
+  file("packages/a/src/headers.ts", 'headers["x-collector-version"] = "1.0.0";\n');
   const message =
     "a hand-typed Collector version; use BUILD_VERSION from @zs-home/shared-contracts";
   assert.deepEqual(checkSources(dir, loadWorkspace(dir)), [
+    `packages/a/src/bracket.ts:1: ${message}`,
     `packages/a/src/deep/old.ts:2: ${message}`,
+    `packages/a/src/headers.ts:1: ${message}`,
+    `packages/a/src/quoted.ts:1: ${message}`,
     `packages/b/src/constants.mjs:1: ${message}`,
     `packages/b/src/template.js:1: ${message}`,
     `packages/b/src/types.ts:1: ${message}`,
@@ -647,6 +657,21 @@ test("the contracts table must list every schema file", (t) => {
     ]),
   );
   assert.deepEqual(checkContractsTable(dir), []);
+  for (const fence of ["```", "~~~"]) {
+    writeFileSync(
+      readme,
+      [
+        table(["| `home.b/v1` | `b.v1.schema.json` | Unreleased |"]),
+        fence + "markdown",
+        "| `home.a/v1` | `a.v1.schema.json` | v0.1.0 |",
+        fence,
+        "",
+      ].join("\n"),
+    );
+    assert.deepEqual(checkContractsTable(dir), [
+      "specs/integration-contracts/README.md: the contracts table has no row for `a.v1.schema.json`",
+    ]);
+  }
   writeFileSync(readme, table(["| `home.a/v1` | `a.v1.schema.json` | 0.1.0 |"]));
   assert.deepEqual(checkContractsTable(dir), [
     'specs/integration-contracts/README.md: `a.v1.schema.json` first shipped in "0.1.0"; use vX.Y.Z or Unreleased',
@@ -686,6 +711,316 @@ test("workspace patterns other than a directory or dir/* are refused", (t) => {
     assert.throws(() => workspaceDirectories(dir, [pattern]), /workspace/, pattern);
   }
   assert.throws(() => workspaceDirectories(dir, "packages/*"), /must be a list/);
+});
+
+test("workspace globs check symlinked directories and skip hidden children", (t) => {
+  const dir = temporary(t);
+  fixture(dir);
+  renameSync(join(dir, "packages/b"), join(dir, "linked-b"));
+  symlinkSync("../linked-b", join(dir, "packages/b"), "dir");
+  write(dir, "linked-b/package.json", { ...read(dir, "linked-b/package.json"), version: "1.0.0" });
+  write(dir, "packages/.hidden/package.json", { name: "@zs-home/hidden", version: "1.0.0" });
+  symlinkSync("missing-target", join(dir, "packages/.hidden-link"), "dir");
+
+  assert.deepEqual(checkWorkspace(loadWorkspace(dir)), [
+    'packages/b/package.json: version is "1.0.0", not "0.1.0"',
+  ]);
+
+  symlinkSync("missing-target", join(dir, "packages/broken"), "dir");
+  assert.throws(() => loadWorkspace(dir), { code: "ENOENT", path: join(dir, "packages/broken") });
+});
+
+test("workspace globs reject symlinks outside the repository and deduplicate aliases", (t) => {
+  const parent = temporary(t);
+  const dir = join(parent, "repo");
+  const outside = join(parent, "outside");
+  fixture(dir);
+  write(outside, "package.json", { name: "@zs-home/escape", version: "0.1.0", private: true });
+
+  symlinkSync("../../outside", join(dir, "packages/escape"), "dir");
+  assert.throws(() => workspaceDirectories(dir, ["packages/*"]), /outside the repository/);
+  assert.throws(() => workspaceDirectories(dir, ["packages/escape"]), /outside the repository/);
+  rmSync(join(dir, "packages/escape"));
+
+  mkdirSync(join(dir, "packages/escape-pkg"));
+  symlinkSync("../../../outside/package.json", join(dir, "packages/escape-pkg/package.json"));
+  assert.throws(() => workspaceDirectories(dir, ["packages/*"]), /outside the repository/);
+  rmSync(join(dir, "packages/escape-pkg"), { recursive: true });
+
+  symlinkSync("b", join(dir, "packages/b-alias"), "dir");
+  assert.deepEqual(workspaceDirectories(dir, ["packages/*", "packages/b-alias"]), [
+    "packages/a",
+    "packages/b",
+  ]);
+  assert.deepEqual(checkWorkspace(loadWorkspace(dir)), []);
+
+  // A symlinked parent directory that escapes rootDir is also refused.
+  const alt = join(parent, "alt");
+  fixture(alt);
+  rmSync(join(alt, "packages"), { recursive: true });
+  symlinkSync("../outside", join(alt, "packages"), "dir");
+  assert.throws(() => workspaceDirectories(alt, ["packages/*"]), /outside the repository/);
+
+  // A symlink pointing at the repository root itself is refused as a workspace.
+  symlinkSync("../..", join(dir, "packages/root-loop"), "dir");
+  assert.throws(() => workspaceDirectories(dir, ["packages/*"]), /outside the repository/);
+});
+
+test("writePlan stages all files before replacing any target", (t) => {
+  const dir = temporary(t);
+  writeFileSync(join(dir, "first.json"), "original");
+  assert.throws(
+    () =>
+      writePlan(dir, [
+        { path: "first.json", text: "new" },
+        { path: "missing/second.json", text: "new" },
+      ]),
+    { code: "ENOENT" },
+  );
+  assert.equal(readFileSync(join(dir, "first.json"), "utf8"), "original");
+  assert.deepEqual(readdirSync(dir), ["first.json"]);
+});
+
+test("writePlan removes all staged files after a rename fails", (t) => {
+  const dir = temporary(t);
+  mkdirSync(join(dir, "blocked.json"));
+  assert.throws(() =>
+    writePlan(dir, [
+      { path: "blocked.json", text: "new" },
+      { path: "later.json", text: "new" },
+    ]),
+  );
+  assert.deepEqual(readdirSync(dir), ["blocked.json"]);
+});
+
+test("writePlan rolls back renamed files and removals on mid-batch failure", (t) => {
+  const dir = temporary(t);
+  writeFileSync(join(dir, "first.json"), "original");
+  mkdirSync(join(dir, "blocked.json"));
+  assert.throws(
+    () =>
+      writePlan(dir, [
+        { path: "created.json", text: "new" },
+        { path: "first.json", text: "updated" },
+        { path: "blocked.json", text: "new" },
+      ]),
+    { code: "EISDIR" },
+  );
+  assert.equal(readFileSync(join(dir, "first.json"), "utf8"), "original");
+  assert.deepEqual(readdirSync(dir).sort(), ["blocked.json", "first.json"]);
+
+  mkdirSync(join(dir, "changelog.d"));
+  writeFileSync(join(dir, "changelog.d/a.md"), "- Note A.\n");
+  assert.throws(
+    () =>
+      writePlan(dir, [{ path: "first.json", text: "updated" }], {
+        remove: ["changelog.d/a.md", "changelog.d/missing.md"],
+      }),
+    { code: "ENOENT" },
+  );
+  assert.equal(readFileSync(join(dir, "first.json"), "utf8"), "original");
+  assert.equal(readFileSync(join(dir, "changelog.d/a.md"), "utf8"), "- Note A.\n");
+  assert.deepEqual(readdirSync(join(dir, "changelog.d")), ["a.md"]);
+  assert.deepEqual(readdirSync(dir).sort(), ["blocked.json", "changelog.d", "first.json"]);
+
+  assert.throws(
+    () => writePlan(dir, [{ path: "../escape.json", text: "nope" }]),
+    /outside the repository/,
+  );
+  assert.throws(
+    () =>
+      writePlan(dir, [
+        { path: "first.json", text: "one" },
+        { path: "first.json", text: "two" },
+      ]),
+    /duplicate/,
+  );
+});
+
+test("changelog.d fragments are validated and folded into CHANGELOG.md on release", (t) => {
+  const dir = temporary(t);
+  copyRepository(dir);
+  const run = (script, ...args) =>
+    spawnSync(process.execPath, [join(dir, "scripts", script), ...args], { encoding: "utf8" });
+
+  // Use an isolated minimal CHANGELOG.md with link reference definitions.
+  const baseChangelog = [
+    "# Changelog",
+    "",
+    "## Unreleased",
+    "",
+    "### Fixed",
+    "",
+    "- Existing fix with [details][ref].",
+    "",
+    "[ref]: https://example.com/ref",
+    "",
+  ].join("\n");
+  writeFileSync(join(dir, "CHANGELOG.md"), baseChangelog);
+  mkdirSync(join(dir, "changelog.d"), { recursive: true });
+  writeFileSync(join(dir, "changelog.d/.keep"), "");
+  assert.equal(run("check-versions.mjs").status, 0);
+
+  // Invalid fragments fail check-versions.mjs and refuse version.mjs without changes.
+  const badCases = [
+    ["empty", "   \n\n"],
+    ["release heading", "## [0.1.0] - 2026-12-18\n\n- Bad.\n"],
+    ["deep heading", "### Fixed\n\n#### Too deep\n"],
+    ["unknown subsection", "### Fixes\n\n- Bad.\n"],
+    ["duplicate subsection", "### Fixed\n\n- One.\n\n### Fixed\n\n- Two.\n"],
+    ["empty subsection", "### Added\n\n### Fixed\n\n- One.\n"],
+    ["mixed bare text", "Loose line.\n\n### Fixed\n\n- One.\n"],
+    ["unclosed fence", "```md\n- Never closed.\n"],
+  ];
+  const beforePkg = readFileSync(join(dir, "package.json"), "utf8");
+  for (const [name, content] of badCases) {
+    const frag = join(dir, "changelog.d/bad.md");
+    writeFileSync(frag, content);
+    const checked = run("check-versions.mjs");
+    assert.equal(checked.status, 1, `${name}: expected check-versions to fail`);
+    assert.ok(checked.stderr.includes("changelog.d/bad.md"), `${name}: ${checked.stderr}`);
+    const next = nextMinor(read(dir, "package.json").version);
+    const refused = run("version.mjs", next);
+    assert.equal(refused.status, 1, `${name}: expected version.mjs to refuse`);
+    assert.equal(readFileSync(join(dir, "package.json"), "utf8"), beforePkg, name);
+    assert.equal(readFileSync(join(dir, "CHANGELOG.md"), "utf8"), baseChangelog, name);
+    rmSync(frag);
+  }
+
+  // Symlink fragment is rejected fail-closed.
+  writeFileSync(join(dir, "outside-note.md"), "- Sneaky.\n");
+  symlinkSync("../outside-note.md", join(dir, "changelog.d/link.md"));
+  assert.equal(run("check-versions.mjs").status, 1);
+  rmSync(join(dir, "changelog.d/link.md"));
+  rmSync(join(dir, "outside-note.md"));
+
+  // Valid fragments (bare bullet, explicit subsections, and fenced ## heading) pass check.
+  writeFileSync(join(dir, "changelog.d/a-bare.md"), "- Bare bullet entry.\n");
+  writeFileSync(
+    join(dir, "changelog.d/b-sections.md"),
+    [
+      "### Added",
+      "",
+      "- Added feature.",
+      "",
+      "### Fixed",
+      "",
+      "- Fragment fix.",
+      "",
+      "```md",
+      "## Not a release heading",
+      "```",
+      "",
+    ].join("\n"),
+  );
+  assert.equal(run("check-versions.mjs").status, 0, run("check-versions.mjs").stderr);
+
+  // Release version bump folds fragments + Unreleased, keeps .keep and link defs, deletes fragments.
+  const next = nextMinor(read(dir, "package.json").version);
+  const bumped = run("version.mjs", next);
+  assert.equal(bumped.status, 0, bumped.stderr);
+  assert.deepEqual(readdirSync(join(dir, "changelog.d")), [".keep"]);
+  const folded = readFileSync(join(dir, "CHANGELOG.md"), "utf8");
+  const today = new Date().toISOString().slice(0, 10);
+  assert.equal(
+    folded,
+    [
+      "# Changelog",
+      "",
+      "## Unreleased",
+      "",
+      `## [${next}] - ${today}`,
+      "",
+      "### Added",
+      "",
+      "- Added feature.",
+      "",
+      "### Changed",
+      "",
+      "- Bare bullet entry.",
+      "",
+      "### Fixed",
+      "",
+      "- Existing fix with [details][ref].",
+      "",
+      "- Fragment fix.",
+      "",
+      "```md",
+      "## Not a release heading",
+      "```",
+      "",
+      "[ref]: https://example.com/ref",
+      "",
+    ].join("\n"),
+  );
+  assert.equal(run("check-versions.mjs").status, 0, run("check-versions.mjs").stderr);
+  const notes = run("release-notes.mjs", `v${next}`);
+  assert.equal(notes.status, 0, notes.stderr);
+  assert.ok(notes.stdout.includes("- Added feature."));
+  assert.ok(notes.stdout.includes("- Bare bullet entry."));
+  assert.ok(notes.stdout.includes("[ref]: https://example.com/ref"));
+
+  // A changelog.d symlink directory itself is rejected fail-closed.
+  rmSync(join(dir, "changelog.d"), { recursive: true });
+  mkdirSync(join(dir, "real-changelog-d"));
+  symlinkSync("real-changelog-d", join(dir, "changelog.d"), "dir");
+  assert.equal(run("check-versions.mjs").status, 1);
+
+  // CRLF line endings are preserved by foldChangelog.
+  assert.equal(typeof versionScript.foldChangelog, "function");
+  assert.equal(typeof checkVersions.checkChangelogFragments, "function");
+  const crlf =
+    "# Changelog\r\n\r\n## Unreleased\r\n\r\n## [0.1.0] - 2026-11-24\r\n\r\n### Fixed\r\n\r\n- Old.\r\n";
+  const out = versionScript.foldChangelog(
+    crlf,
+    [{ path: "changelog.d/x.md", sections: [{ name: "Fixed", body: "- New." }] }],
+    "0.2.0",
+    "2026-12-18",
+  );
+  assert.ok(out.includes("\r\n## [0.2.0] - 2026-12-18\r\n"));
+  assert.ok(!/(?<!\r)\n/.test(out));
+});
+
+test("version.mjs refuses folding when CHANGELOG.md is missing or already has target version", (t) => {
+  const dir = temporary(t);
+  copyRepository(dir);
+  const run = (script, ...args) =>
+    spawnSync(process.execPath, [join(dir, "scripts", script), ...args], { encoding: "utf8" });
+  const next = nextMinor(read(dir, "package.json").version);
+  mkdirSync(join(dir, "changelog.d"), { recursive: true });
+  writeFileSync(join(dir, "changelog.d/note.md"), "- A note.\n");
+
+  const existingChangelog = [
+    "# Changelog",
+    "",
+    "## Unreleased",
+    "",
+    `## [${next}] - 2026-12-18`,
+    "",
+    "### Fixed",
+    "",
+    "- Already there.",
+    "",
+  ].join("\n");
+  writeFileSync(join(dir, "CHANGELOG.md"), existingChangelog);
+  const beforePkg = readFileSync(join(dir, "package.json"), "utf8");
+  const dup = run("version.mjs", next);
+  assert.equal(dup.status, 1);
+  assert.equal(readFileSync(join(dir, "package.json"), "utf8"), beforePkg);
+  assert.deepEqual(readdirSync(join(dir, "changelog.d")), ["note.md"]);
+
+  rmSync(join(dir, "CHANGELOG.md"));
+  const missing = run("version.mjs", next);
+  assert.equal(missing.status, 1);
+  assert.equal(readFileSync(join(dir, "package.json"), "utf8"), beforePkg);
+  assert.deepEqual(readdirSync(join(dir, "changelog.d")), ["note.md"]);
+
+  // If CHANGELOG.md rename fails mid-batch, package.json rolls back and fragments remain.
+  mkdirSync(join(dir, "CHANGELOG.md"));
+  const blocked = run("version.mjs", next);
+  assert.equal(blocked.status, 1);
+  assert.equal(readFileSync(join(dir, "package.json"), "utf8"), beforePkg);
+  assert.deepEqual(readdirSync(join(dir, "changelog.d")), ["note.md"]);
 });
 
 test("nextMinor is above every version of its minor", () => {
