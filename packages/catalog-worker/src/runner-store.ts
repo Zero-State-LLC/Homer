@@ -1,6 +1,13 @@
 import { DurableObject } from "cloudflare:workers";
 import type { FleetMachine, FleetReport } from "@zs-home/shared-contracts/workers";
 export const MAX_RUNNER_BYTES = 64 * 1024;
+
+export function parseHeartbeatBudgetMs(raw: string | undefined): number | null {
+  if (!raw || !/^[1-9][0-9]*$/.test(raw)) return null;
+  const seconds = Number(raw);
+  return Number.isSafeInteger(seconds) && seconds <= 86400 ? seconds * 1000 : null;
+}
+
 /**
  * A machine in the runner fleet configuration. A monitored machine has only
  * these fields; it is watched by fleet monitoring and runs no CI runner.
