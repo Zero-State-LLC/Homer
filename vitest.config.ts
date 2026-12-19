@@ -17,6 +17,7 @@ export default defineConfig({
             "packages/projections/test/**/*.test.ts",
             "packages/github-sync/test/**/*.test.ts",
             "packages/event-ledger/test/client.test.ts",
+            "packages/event-ledger/test/paged-recovery-inmemory.test.ts",
             "packages/event-ledger/test/validation.test.ts",
           ],
         },

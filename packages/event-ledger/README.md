@@ -42,6 +42,26 @@ credentials may enter any payload.
 - Point-in-time recovery and real platform write failures cannot be proved locally.
 - No Cloudflare resources are created by `npm run check`.
 
+## Paged recovery
+
+Use the management-only `LedgerRecoveryWorkflow` with `RECOVERY_ENABLED=true`
+and private R2. Unversioned requests keep the bounded v1 behavior.
+
+1. Retain the source head independently. Invoke `{version: 2, mode: "backup", expectedHead}`
+   with the source binding and name. Pages contain up to 128 entries and 2 MiB
+   of canonical UTF-8 JSON. The manifest allows 1,000 pages and at most 512 KiB,
+   half the 1 MiB Workflow step output limit. Restore and verification each use
+   one step per page plus two to check the manifest and head. At most 1,002
+   steps run, leaving 22 of the 1,024 steps free.
+   Keep the returned `backupId` and manifest `digest` with the head outside R2.
+2. Remove the source binding. With `RESTORE_ENABLED=true` and a fresh `drillId`
+   in the isolated recovery namespace, invoke
+   `{version: 2, mode: "restore", drillId, backupId, expectedHead, expectedDigest}`
+   using the retained digest. Repeat the same request after an interruption.
+   Ordinary reads and appends are blocked during a partial import.
+3. Turn off `RESTORE_ENABLED` and repeat with `mode: "verify"` to compare every
+   page and the head after reopening. Disable the Workflow after the drill.
+
 ## Tests
 
 Run `npm ci --no-audit --no-fund && npm run check` from the repository root.
