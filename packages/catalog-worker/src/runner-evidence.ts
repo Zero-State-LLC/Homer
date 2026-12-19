@@ -21,7 +21,7 @@ function readId(value: string | null): number | null {
 export function jobIdentityFrom(url: URL): JobIdentity | null {
   if (url.search.length > 128) return null;
   const params = url.searchParams;
-  if (params.size !== 3) return null;
+  if ([...params].length !== 3) return null;
   const repositoryId = readId(params.get("repositoryId"));
   const workflowRunId = readId(params.get("workflowRunId"));
   const jobId = readId(params.get("jobId"));

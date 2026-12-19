@@ -84,7 +84,7 @@ export function jobAttemptPage(detail: JobAttemptDetail): Response {
     )
     .join("");
   const source = observation
-    ? `<p><a href="${escape(observation.evidenceUrl)}">Open GitHub job evidence</a></p>`
+    ? `<p><a href="${escape(observation.evidenceUrl)}" rel="noreferrer">Open GitHub job evidence</a></p>`
     : "";
   const notices = conflicts.map((conflict) => `<li><code>${escape(conflict)}</code></li>`).join("");
   return new Response(

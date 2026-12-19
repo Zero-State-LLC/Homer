@@ -2,6 +2,7 @@ import { env } from "cloudflare:workers";
 import { mapWorkflowJobWebhook, type GitHubJobObservation } from "@zs-home/github-sync";
 import { beforeAll, expect, it, vi } from "vitest";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWTVerifyGetKey } from "jose";
+import { verifyAccessIdentity } from "../src/access.js";
 import { handleRequest, type Env } from "../src/index.js";
 import type { JobEvidenceReader } from "../src/runner-evidence.js";
 
@@ -195,7 +196,7 @@ it("projects escaped GitHub evidence and the original receipt without writing", 
   expect(response.status).toBe(200);
   expect(response.headers.get("Content-Security-Policy")).toContain("default-src 'none'");
   const html = await response.text();
-  expect(html).toContain(`href="${gitHubUrl}"`);
+  expect(html).toContain(`<a href="${gitHubUrl}" rel="noreferrer">`);
   expect(html).toContain("Completed");
   expect(html).toContain("Reported attempt 2 (unconfirmed)");
   expect(html).toContain("&lt;img src=x onerror=&quot;alert(1)&quot;&gt;");
@@ -387,11 +388,26 @@ it.each(["mapping read", "fleet read", "fleet lifecycle"] as const)(
   },
 );
 
+it.each(["", "   "])("rejects a blank catalog name %j before catalog access", async (name) => {
+  const e = { ...environment(), CATALOG_NAME: name };
+  await expect(verifyAccessIdentity(read, e, false, key)).rejects.toThrow("access_not_configured");
+
+  const request = new Request("https://homer.example/v1/catalog", {
+    headers: { "Cf-Access-Jwt-Assertion": read },
+  });
+  const response = await handleRequest(request, e, key);
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({ error: "access_not_configured" });
+});
+
 it("shows verified receipts with no catalog name after authenticating the admin", async () => {
   const job = observation();
   const e = { ...environment(), CATALOG_NAME: "", JOB_EVIDENCE_READER: readerFor(job) };
+  const idFromName = vi.fn();
+  e.MAPPING_CATALOG = { idFromName } as unknown as Env["MAPPING_CATALOG"];
   const response = await handleRequest(detail(), e, key);
   expect(response.status).toBe(200);
+  expect(idFromName).not.toHaveBeenCalled();
   const html = await response.text();
   expect(html).toContain("<dt>Current Runner configuration</dt><dd>Unknown</dd>");
   expect(html).toContain(job.provenance.deliveryId);

@@ -1,6 +1,7 @@
 import type { JWTVerifyGetKey } from "jose";
 import {
-  verifyAccessIdentity,
+  verifyAccess,
+  verifyJobEvidenceAdmin,
   validateAccessConfig,
   validateAccessJwtConfig,
   type AccessConfig,
@@ -55,9 +56,9 @@ export async function handleRunnerRequest(
   if (!token || token.length > 16384) return json({ error: "unauthorized" }, 401);
   let principal: string;
   try {
-    const identity = await verifyAccessIdentity(token, env, true, key);
-    if (isJobAttempt && identity.kind !== "human") return json({ error: "unauthorized" }, 401);
-    principal = identity.principal;
+    principal = isJobAttempt
+      ? await verifyJobEvidenceAdmin(token, env, key)
+      : await verifyAccess(token, env, true, key);
   } catch {
     return json({ error: "unauthorized" }, 401);
   }

@@ -72,14 +72,12 @@ async function identityOf(payload: JWTPayload, issuer: string): Promise<Identity
   };
 }
 
-/** A person or agent: with `admin`, the admin audience only; otherwise the read or the admin audience. */
-export async function verifyAccessIdentity(
+async function verifyApplicationToken(
   token: string,
   config: AccessJwtConfig,
   admin: boolean,
   key?: JWTVerifyGetKey,
 ): Promise<Identity> {
-  validateAccessJwtConfig(config);
   const { payload } = await jwtVerify(token, resolverFor(config.ACCESS_ISSUER, key), {
     issuer: config.ACCESS_ISSUER,
     audience: admin ? config.ACCESS_ADMIN_AUD : [config.ACCESS_READ_AUD, config.ACCESS_ADMIN_AUD],
@@ -87,6 +85,29 @@ export async function verifyAccessIdentity(
     requiredClaims: ["sub", "exp", "iat"],
   });
   return identityOf(payload, config.ACCESS_ISSUER);
+}
+
+/** A person or agent: with `admin`, the admin audience only; otherwise the read or the admin audience. */
+export async function verifyAccessIdentity(
+  token: string,
+  config: AccessConfig,
+  admin: boolean,
+  key?: JWTVerifyGetKey,
+): Promise<Identity> {
+  validateAccessConfig(config);
+  return verifyApplicationToken(token, config, admin, key);
+}
+
+/** Only the read-only Job Attempt view can serve receipts without a catalog. */
+export async function verifyJobEvidenceAdmin(
+  token: string,
+  config: AccessJwtConfig,
+  key?: JWTVerifyGetKey,
+): Promise<string> {
+  validateAccessJwtConfig(config);
+  const identity = await verifyApplicationToken(token, config, true, key);
+  if (identity.kind !== "human") throw new Error("invalid_admin_identity");
+  return identity.principal;
 }
 
 /**
@@ -121,6 +142,5 @@ export async function verifyAccess(
   admin: boolean,
   key?: JWTVerifyGetKey,
 ): Promise<string> {
-  validateAccessConfig(config);
   return (await verifyAccessIdentity(token, config, admin, key)).principal;
 }

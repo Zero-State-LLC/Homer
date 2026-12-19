@@ -67,7 +67,21 @@ export default {async fetch(request, env){
      receivedAt: collectedAt,
      payloadSha256: 'a'.repeat(64),
     }];
-    const conflicting = request.headers.get('X-Synthetic-Job-Evidence') === 'conflicting';
+    const scenario = request.headers.get('X-Synthetic-Job-Evidence');
+    if (scenario === 'truncated') {
+     for (let sequence = 2; sequence <= 200; sequence++) {
+      const id = '72d3162e-cc78-11e3-81ab-' + String(sequence).padStart(12, '0');
+      receipts.push({
+       evidenceKey: 'github:workflow_job:42/1001/9001/' + id,
+       deliveryId: id,
+       sequence,
+       receivedAt: collectedAt,
+       payloadSha256: 'a'.repeat(64),
+      });
+     }
+     return { state: 'unknown', observation: null, receipts, conflicts: ['history_limit'], historyTruncated: true };
+    }
+    const conflicting = scenario === 'conflicting';
     if (conflicting) {
      const otherDeliveryId = '82d3162e-cc78-11e3-81ab-4c9367dc0958';
      receipts.push({
@@ -1268,6 +1282,7 @@ try {
   );
   assert.match(await deliveryReceipts.innerText(), /No delivery receipts/);
   assert.equal(await githubJobLink.count(), 0);
+  assert(await fleet.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 
   // Conflicting receipts suppress the selected Observation and its GitHub link.
   await fleet.setExtraHTTPHeaders({ "X-Synthetic-Job-Evidence": "conflicting" });
@@ -1278,8 +1293,16 @@ try {
   assert.equal(await deliveryReceipts.getByRole("listitem").count(), 2);
   assert.equal(await githubJobLink.count(), 0);
   assert(await fleet.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+
+  await fleet.setExtraHTTPHeaders({ "X-Synthetic-Job-Evidence": "truncated" });
+  assert.equal((await fleet.goto(jobAttemptURL)).status(), 200);
+  assert.match(await deliveryReceipts.innerText(), /Showing the first 200 receipts/);
+  assert.match(await jobAttempt.innerText(), /GitHub job state\s+Unknown/);
+  assert.equal(await deliveryReceipts.getByRole("listitem").count(), 200);
+  assert.equal(await githubJobLink.count(), 0);
+  assert(await fleet.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   console.log(
-    "PASS: job attempt evidence detail view, conflict surfacing, admin-only access, and mobile reflow",
+    "PASS: admin-only Job Attempt evidence and mobile reflow for populated, empty, conflicting and truncated histories",
   );
   await fleetContext.close();
   console.log(
