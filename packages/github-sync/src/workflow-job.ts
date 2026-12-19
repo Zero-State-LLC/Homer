@@ -3,7 +3,7 @@
  * The caller MUST authenticate the original webhook bytes before calling this.
  * No effects, API calls, Actor Identity Bindings, or runner assignments occur here.
  */
-import { BUILD_VERSION, isRecord } from "@zs-home/shared-contracts/workers";
+import { BUILD_VERSION } from "@zs-home/shared-contracts/workers";
 import { isPlainRecord, utc, validRepo } from "./validation.js";
 
 export interface GitHubJobContext {
@@ -60,7 +60,7 @@ export type GitHubJobEnrichmentResult =
   | { outcome: "refused"; reason: string };
 
 function object(value: unknown): Record<string, unknown> | null {
-  return isRecord(value) ? value : null;
+  return isPlainRecord(value) ? value : null;
 }
 function id(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
@@ -169,13 +169,15 @@ function validObservation(value: unknown): value is GitHubJobObservation {
     !bounded(value.jobName, 200) ||
     !optionalSha(value.headSha) ||
     !optionalId(value.runnerId) ||
-    !optionalId(value.runnerGroupId) ||
-    actor(value.originalActor) === undefined ||
-    actor(value.triggeringActor) === undefined
+    !optionalId(value.runnerGroupId)
   )
     return false;
   const { status, conclusion, createdAt, startedAt, completedAt, provenance } = value;
   return (
+    value.originalActor !== undefined &&
+    value.triggeringActor !== undefined &&
+    actor(value.originalActor) !== undefined &&
+    actor(value.triggeringActor) !== undefined &&
     validStatus(status) &&
     optionalConclusion(conclusion) &&
     optionalUtc(createdAt) &&
@@ -351,7 +353,12 @@ export function enrichWorkflowJob(
   const conclusion = job.conclusion ?? null;
   if (!validStatus(job.status) || !optionalConclusion(conclusion))
     return { outcome: "refused", reason: "invalid_enrichment_status" };
-  if (!consistentState(job.status, conclusion, times))
+  if (
+    !consistentState(job.status, conclusion, times) ||
+    (observation.status === "completed" &&
+      job.status === "completed" &&
+      observation.conclusion !== conclusion)
+  )
     return { outcome: "refused", reason: "inconsistent_enrichment_state" };
   // Preserve webhook state/timestamps; API is a separate read that can be newer.
   // Do not silently overwrite already admitted immutable Activity Event evidence.

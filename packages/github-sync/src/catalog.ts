@@ -32,7 +32,7 @@ export function parseMappingSnapshot(value: unknown): MappingSnapshot {
   const names = new Set<string>();
   const repositories: RepositoryMapping[] = [];
   for (let i = 0; i < value.repositories.length; i++) {
-    const entry: unknown = value.repositories[i];
+    const entry: unknown = Object.getOwnPropertyDescriptor(value.repositories, i)?.value;
     if (
       !isPlainRecord(entry) ||
       typeof entry.repositoryId !== "number" ||
@@ -71,7 +71,11 @@ export class GitHubMappingCatalog {
     expectedRevision: number,
     repositories: RepositoryMapping[],
   ): Promise<MappingSnapshot> {
-    if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0)
+    if (
+      !Number.isSafeInteger(expectedRevision) ||
+      expectedRevision < 0 ||
+      expectedRevision >= Number.MAX_SAFE_INTEGER
+    )
       throw new Error("invalid_expected_revision");
     const next = parseMappingSnapshot({ version: 1, revision: expectedRevision + 1, repositories });
     if (!(await this.store.compareAndSwap(expectedRevision, structuredClone(next))))

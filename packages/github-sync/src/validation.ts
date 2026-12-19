@@ -3,7 +3,9 @@ import { isRecord } from "@zs-home/shared-contracts/workers";
 export function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (!isRecord(value)) return false;
   const prototype: unknown = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
+  if (prototype !== Object.prototype && prototype !== null) return false;
+  // Parsed JSON has data properties. A getter could change evidence after validation.
+  return Object.values(Object.getOwnPropertyDescriptors(value)).every((field) => "value" in field);
 }
 
 export function validRepo(value: unknown): value is string {

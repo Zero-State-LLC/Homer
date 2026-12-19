@@ -262,6 +262,12 @@ it("does not replace webhook source timestamps with an API read", () => {
     observation: { completedAt: "2026-11-22T19:00:30Z" },
   });
 });
+it("refuses conflicting completed Job Attempt conclusions", () => {
+  expect(enrichWorkflowJob(mapped(), run(), { ...job(), conclusion: "failure" })).toEqual({
+    outcome: "refused",
+    reason: "inconsistent_enrichment_state",
+  });
+});
 it("refuses invalid API timestamps and unrecognized API states", () => {
   expect(enrichWorkflowJob(mapped(), run(), { ...job(), completed_at: "invalid" })).toEqual({
     outcome: "refused",
@@ -398,6 +404,28 @@ it("accepts equal instants and preserves earlier webhook state across a later AP
     outcome: "enriched",
     observation: { status: "in_progress", completedAt: null },
   });
+});
+
+it.each(["originalActor", "triggeringActor"])("refuses an undefined %s", (field) => {
+  expect(enrichWorkflowJob({ ...mapped(), [field]: undefined }, run(), job())).toEqual({
+    outcome: "refused",
+    reason: "invalid_observation",
+  });
+});
+
+it("refuses an Actor accessor before it can change during enrichment", () => {
+  let reads = 0;
+  const observation = {
+    ...mapped(),
+    get originalActor() {
+      return ++reads === 1 ? null : undefined;
+    },
+  };
+  expect(enrichWorkflowJob(observation, run(), job())).toEqual({
+    outcome: "refused",
+    reason: "invalid_observation",
+  });
+  expect(reads).toBe(0);
 });
 
 it("refuses malformed Observations before reading enrichment", () => {

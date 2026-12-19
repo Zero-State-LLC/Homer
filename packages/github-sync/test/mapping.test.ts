@@ -135,6 +135,14 @@ describe("GitHub merged PR mapping", () => {
     expect(result.event.actor.sourceAccount).toBe("github:merge-bot[bot]");
     expect(result.event).not.toHaveProperty("projectId");
   });
+  it("refuses an inherited merge account", () => {
+    const pr = fixture();
+    const merged_by: unknown = Object.create(pr.merged_by);
+    expect(mapMergedPullRequest({ ...pr, merged_by }, context)).toEqual({
+      outcome: "refused",
+      reason: "missing_merge_account",
+    });
+  });
 
   it.each([".", "..", "a".repeat(101)])(
     "rejects invalid Repository name %s before mapping",
