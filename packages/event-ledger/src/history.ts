@@ -1,3 +1,4 @@
+import { isRecord } from "@zs-home/shared-contracts/workers";
 import type { ActivityEvent } from "@zs-home/shared-contracts";
 import { comparisonDigest, digest, entryBody, snapshot } from "./canonical.js";
 import { correctionTargetErrors, validateCorrection, validateEvent } from "./validation.js";
@@ -15,12 +16,35 @@ export function verifyHistory(
     ok: false as const,
     failure: { sequence, reason },
   });
-  for (const [index, entry] of entries.entries()) {
+  let count: number;
+  try {
+    if (!Array.isArray(entries)) return fail(1, "invalid_payload");
+    const rawLength: unknown = entries.length;
+    if (typeof rawLength !== "number" || !Number.isSafeInteger(rawLength) || rawLength < 0)
+      return fail(1, "invalid_payload");
+    count = rawLength;
+  } catch {
+    return fail(1, "invalid_payload");
+  }
+  for (let index = 0; index < count; index++) {
     const sequence = index + 1;
-    if (entry.sequence !== sequence) return fail(sequence, "sequence_gap");
-    if (entry.formatVersion !== 1) return fail(sequence, "unsupported_format");
-    if (entry.previousDigest !== previous) return fail(sequence, "previous_digest_mismatch");
     try {
+      const slot = Object.getOwnPropertyDescriptor(entries, index);
+      if (!slot || !("value" in slot) || !slot.enumerable) return fail(sequence, "invalid_payload");
+      const entry = slot.value as LedgerEntry;
+      if (!isRecord(entry)) return fail(sequence, "invalid_payload");
+      const prototype: unknown = Object.getPrototypeOf(entry);
+      if (prototype !== Object.prototype && prototype !== null)
+        return fail(sequence, "invalid_payload");
+      const sequenceDescriptor = Object.getOwnPropertyDescriptor(entry, "sequence");
+      if (
+        sequenceDescriptor &&
+        (!("value" in sequenceDescriptor) || !sequenceDescriptor.enumerable)
+      )
+        return fail(sequence, "invalid_payload");
+      if (sequenceDescriptor?.value !== sequence) return fail(sequence, "sequence_gap");
+      if (entry.formatVersion !== 1) return fail(sequence, "unsupported_format");
+      if (entry.previousDigest !== previous) return fail(sequence, "previous_digest_mismatch");
       if (digest(entryBody(entry)) !== entry.entryDigest)
         return fail(sequence, "entry_digest_mismatch");
       if (entry.entryType === "activity_event") {
@@ -38,15 +62,12 @@ export function verifyHistory(
       } else return fail(sequence, "unsupported_format");
       if (comparisonDigest(entry.payload) !== entry.comparisonDigest)
         return fail(sequence, "comparison_digest_mismatch");
+      previous = entry.entryDigest;
     } catch {
       return fail(sequence, "invalid_payload");
     }
-    previous = entry.entryDigest;
   }
-  if (
-    trustedHead &&
-    (trustedHead.sequence !== entries.length || trustedHead.entryDigest !== previous)
-  )
+  if (trustedHead && (trustedHead.sequence !== count || trustedHead.entryDigest !== previous))
     return fail(null, "trusted_head_mismatch");
   return { ok: true };
 }
