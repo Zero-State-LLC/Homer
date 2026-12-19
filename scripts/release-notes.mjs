@@ -19,6 +19,22 @@ import {
   repositoryRoot,
 } from "./check-versions.mjs";
 
+function codeFences() {
+  let open = null;
+  return (line) => {
+    const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (!open) {
+      if (!m || (m[1][0] === "`" && m[2].includes("`"))) return false;
+      open = { char: m[1][0], length: m[1].length };
+      return true;
+    }
+    if (m && m[1][0] === open.char && m[1].length >= open.length && m[2].trim() === "") {
+      open = null;
+    }
+    return true;
+  };
+}
+
 /** The section's body for `which` (a tag, a version, or "Unreleased"), or throws. */
 export function releaseNotes(text, which) {
   const unreleased = which === "Unreleased";
@@ -49,10 +65,14 @@ export function releaseNotes(text, which) {
   // that only looks like a reference does no harm.
   const definitions = linkDefinitions(protectedText);
   const used = new Set();
+  const isCode = codeFences();
   const reference =
     /(?<!\\)(?:\\\\)*\[((?:[^[\]\\\r\n]|\\[^\r\n])+)\](?:\[((?:[^[\]\\\r\n]|\\[^\r\n])*)\])?/g;
-  for (const [, text, label] of body.matchAll(reference)) {
-    used.add(linkLabel(label || text));
+  for (const line of body.split("\n")) {
+    if (isCode(line)) continue;
+    for (const [, text, label] of line.matchAll(reference)) {
+      used.add(linkLabel(label || text));
+    }
   }
   const kept = [...definitions].filter(([label]) => used.has(label)).map(([, line]) => line);
   const notes = kept.length > 0 ? `${body}\n\n${kept.join("\n")}\n` : `${body}\n`;

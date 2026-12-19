@@ -15,13 +15,25 @@ import re
 import sys
 from urllib.parse import quote
 
-pin = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+try:
+    pin = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+except (OSError, ValueError):
+    sys.exit("error: cannot parse PIN.json")
+if not isinstance(pin, dict):
+    sys.exit("error: PIN.json must be a JSON object")
+for key in ("repository", "commit", "path", "sha256"):
+    if key not in pin:
+        sys.exit(f"error: PIN.json is missing {key}")
+
 repo, commit, path, digest = (pin[key] for key in ("repository", "commit", "path", "sha256"))
-if not isinstance(repo, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+if (not isinstance(repo, str)
+        or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
+        or any(part in (".", "..") for part in repo.split("/"))):
     sys.exit("error: PIN.json repository is not an owner/repo")
 if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
     sys.exit("error: PIN.json commit is not a full SHA")
-if (not isinstance(path, str) or not path or path.startswith("/") or ".." in path.split("/")
+if (not isinstance(path, str) or not path or path.startswith("/")
+        or any(part in ("", ".", "..") for part in path.split("/"))
         or re.search(r"[?#\\\x00-\x1f\x7f-\x9f\u2028\u2029]", path)):
     sys.exit("error: invalid PIN.json path")
 if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
@@ -36,7 +48,12 @@ PY
   IFS= read -r want
 } <<< "$pin_fields"
 
-have="$(sha256sum < "$dir/work_packet.schema.json" | cut -d' ' -f1)"
+sha256_file() {
+  python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())' < "$1"
+}
+
+[[ -f "$dir/work_packet.schema.json" ]] || { echo "error: snapshot file is missing" >&2; exit 1; }
+have="$(sha256_file "$dir/work_packet.schema.json")"
 [[ "$have" == "$want" ]] || { echo "error: snapshot sha256 $have does not match PIN.json $want" >&2; exit 1; }
 echo "ok: snapshot matches PIN.json"
 tmp="$(mktemp -d)"
@@ -87,14 +104,22 @@ case "$status" in
     ;;
   2) echo "UNCHECKED: cannot read $repo with the current gh login" >&2; exit 2 ;;
 esac
-[[ "$(sha256sum < "$tmp/schema" | cut -d' ' -f1)" == "$want" ]] || { echo "error: upstream at pinned commit differs from snapshot" >&2; exit 1; }
+[[ "$(sha256_file "$tmp/schema")" == "$want" ]] || { echo "error: upstream at pinned commit differs from snapshot" >&2; exit 1; }
 echo "ok: upstream at $commit matches snapshot"
+status=0
 fetch main || status=$?
 case "$status" in
-  1) echo "DRIFT: upstream main is missing the schema (HTTP 404); review and re-pin in a PR" >&2; exit 1 ;;
+  1)
+    if repo_readable; then
+      echo "DRIFT: upstream main is missing the schema (HTTP 404); review and re-pin in a PR" >&2
+      exit 1
+    fi
+    echo "UNCHECKED: cannot read the schema on $repo main" >&2
+    exit 2
+    ;;
   2) echo "UNCHECKED: cannot read the schema on $repo main" >&2; exit 2 ;;
 esac
-if [[ "$(sha256sum < "$tmp/schema" | cut -d' ' -f1)" == "$want" ]]; then
+if [[ "$(sha256_file "$tmp/schema")" == "$want" ]]; then
   echo "ok: upstream main unchanged since the pin"
 else
   echo "DRIFT: upstream main changed the schema; review and re-pin in a PR" >&2; exit 1
