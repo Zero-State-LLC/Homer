@@ -21,6 +21,7 @@ import { openEventLedger, type LedgerRpc } from "../src/client.js";
 import { replayEffectiveHistory, verifyHistory } from "../src/history.js";
 import type { LedgerEntry } from "../src/types.js";
 import { event } from "./fixture.js";
+import { describePagedRecoveryContract } from "./paged-recovery-contract.js";
 
 let drillId: string;
 beforeEach(() => {
@@ -498,4 +499,19 @@ it("checks storage before backup and on read-only verification, including before
     "comparison_digest_mismatch",
   );
   expect(await target().head()).toEqual(params.expectedHead);
+});
+
+describePagedRecoveryContract("miniflare", () => {
+  const contractDrillId = crypto.randomUUID();
+  const getSource = () => env.EVENT_LEDGER.getByName(contractDrillId);
+  const getTarget = () => env.RECOVERY_LEDGER.getByName(contractDrillId);
+  return {
+    drillId: contractDrillId,
+    source: client(getSource),
+    target: client(getTarget),
+    sourceStub: getSource(),
+    recoveryNamespace: env.RECOVERY_LEDGER,
+    bucket: env.ARCHIVE_BUCKET,
+    reopenTarget: () => abortAllDurableObjects(),
+  };
 });
