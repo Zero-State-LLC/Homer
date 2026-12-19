@@ -84,6 +84,15 @@ describe("asciiJson", () => {
     expect([...text].every((c) => c.charCodeAt(0) < 128)).toBe(true);
     expect(JSON.parse(text)).toEqual(value);
   });
+
+  it("escapes all 65,536 UTF-16 code units to pure ASCII and round-trips", () => {
+    const allUnits = Array.from({ length: 0x10000 }, (_, code) => String.fromCharCode(code)).join(
+      "",
+    );
+    const text = asciiJson({ allUnits });
+    expect([...text].every((c) => c.charCodeAt(0) < 128)).toBe(true);
+    expect(JSON.parse(text)).toEqual({ allUnits });
+  });
 });
 
 describe("verdictComment", () => {

@@ -23,7 +23,13 @@ export async function readSecret(
   const reference = env[`${name}_REF`];
   let value: string | undefined;
   if (reference !== undefined && reference !== "") {
-    if (!OP_REFERENCE.test(reference)) {
+    if (
+      !OP_REFERENCE.test(reference) ||
+      reference
+        .slice("op://".length)
+        .split("/")
+        .some((segment) => segment.trim() === "")
+    ) {
       throw new SecretUnavailableError(name);
     }
     const token = env["OP_SERVICE_ACCOUNT_TOKEN"];
@@ -38,7 +44,7 @@ export async function readSecret(
   } else {
     value = env[name]?.trim();
   }
-  if (value === undefined || value === "" || /[\r\n]/.test(value)) {
+  if (value === undefined || value === "" || /[\r\n\0]/.test(value)) {
     throw new SecretUnavailableError(name);
   }
   return value;

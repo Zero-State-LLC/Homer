@@ -63,10 +63,9 @@ export async function readSource(
     const identifier = linear[1] ?? "";
     const raw = await fetchLinearIssue(identifier, readers);
     if (raw === undefined) return notFound();
-    const task = readLinearIssue(raw);
-    if (!task.ok) return task;
     // Linear can resolve a previous identifier to a different Task.
-    if (raw["identifier"] !== identifier) {
+    // Check before readLinearIssue so another Task's fields or refusal never leak.
+    if (typeof raw["identifier"] === "string" && raw["identifier"] !== identifier) {
       return {
         ok: false,
         code: "source_not_found",
@@ -74,13 +73,15 @@ export async function readSource(
         detail: "Linear returned a different Task.",
       };
     }
-    return task;
+    return readLinearIssue(raw);
   }
   const github = GITHUB_SOURCE.exec(source);
   if (github !== null) {
     const [, owner = "", repo = "", issue = ""] = github;
-    const raw = await fetchGitHubIssue(owner, repo, issue, readers.run);
-    return raw === undefined ? notFound() : readGitHubIssue(source, raw);
+    if (repo !== "." && repo !== "..") {
+      const raw = await fetchGitHubIssue(owner, repo, issue, readers.run);
+      return raw === undefined ? notFound() : readGitHubIssue(source, raw);
+    }
   }
   const manual = MANUAL_SOURCE.exec(source);
   if (manual !== null) {
@@ -129,20 +130,35 @@ async function fetchLinearIssue(
       throw new SourceUnreachableError("Linear", `HTTP ${String(response.status)}.`);
     }
     const payload: unknown = await response.json().catch(() => undefined);
-    if (!isRecord(payload) || !isRecord(payload["data"])) {
+    if (!isRecord(payload)) {
       throw new SourceUnreachableError("Linear", "the response has no valid data.");
     }
-    const issue = payload["data"]["issue"];
+    const data = payload["data"];
     const errors = payload["errors"];
+    if (errors !== undefined && !Array.isArray(errors)) {
+      throw new SourceUnreachableError("Linear", "the GraphQL errors field is invalid.");
+    }
+    const isSingleMissingIssue =
+      Array.isArray(errors) && errors.length === 1 && missingLinearIssue(errors[0]);
+    // Linear's Query.issue: Issue! is non-null, so a missing Task can bubble null to data.
+    // Never print GraphQL error messages.
+    if (data === null) {
+      if (isSingleMissingIssue) return undefined;
+      throw new SourceUnreachableError(
+        "Linear",
+        Array.isArray(errors) && errors.length > 0
+          ? "the GraphQL query failed."
+          : "the response has no valid data.",
+      );
+    }
+    if (!isRecord(data)) {
+      throw new SourceUnreachableError("Linear", "the response has no valid data.");
+    }
+    const issue = data["issue"];
     // A partial GraphQL response can have HTTP 200. Never print its error messages.
-    if (errors !== undefined) {
-      if (!Array.isArray(errors)) {
-        throw new SourceUnreachableError("Linear", "the GraphQL errors field is invalid.");
-      }
-      if (issue === null && errors.length === 1 && missingLinearIssue(errors[0])) return undefined;
-      if (errors.length > 0) {
-        throw new SourceUnreachableError("Linear", "the GraphQL query failed.");
-      }
+    if (Array.isArray(errors) && errors.length > 0) {
+      if (issue === null && isSingleMissingIssue) return undefined;
+      throw new SourceUnreachableError("Linear", "the GraphQL query failed.");
     }
     if (issue === null) return undefined;
     if (!isRecord(issue)) {
@@ -176,7 +192,13 @@ async function fetchGitHubIssue(
 ): Promise<unknown> {
   const result = await run("gh", ["api", `repos/${owner}/${repo}/issues/${issue}`]);
   if (result.code !== 0) {
-    if (/HTTP 404|Not Found/.test(result.stderr)) return undefined;
+    if (
+      result.code > 0 &&
+      (/HTTP 404\b/.test(result.stderr) ||
+        (!/HTTP \d{3}\b/.test(result.stderr) && /\bNot Found\b/.test(result.stderr)))
+    ) {
+      return undefined;
+    }
     throw new SourceUnreachableError("GitHub", "`gh api` failed; check `gh auth status`.");
   }
   try {

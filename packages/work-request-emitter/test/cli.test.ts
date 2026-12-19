@@ -114,6 +114,7 @@ describe("work-request CLI", () => {
   it.each([
     ["gh: Not Found (HTTP 404)", 1, "source_not_found"],
     ["gh: authentication failed (HTTP 401)", 2, "GitHub could not be read"],
+    ["gh: authentication failed (HTTP 401): Not Found", 2, "GitHub could not be read"],
   ] as const)("classifies %s", async (stderr, code, message) => {
     ghResult = { code: 1, stdout: "", stderr: `${stderr} ${LINEAR_KEY}` };
     const result = await cli(["github:Zero-State-LLC/Homer#59"]);
@@ -123,21 +124,35 @@ describe("work-request CLI", () => {
     expect(await readdir(store)).toEqual([]);
   });
 
-  it.each(["linear:ZER-0", "linear:ZER-062", "github:org/repo#0", "github:org/repo#059"])(
-    "refuses %s before reading the source",
-    async (source) => {
-      const result = await cli([source]);
-      expect(result.code).toBe(1);
-      expect(result.stderr).toContain("source_malformed");
-      expect(calls).toEqual([]);
-      expect(runs.some(([command]) => command === "gh")).toBe(false);
-    },
-  );
+  it.each([
+    "linear:ZER-0",
+    "linear:ZER-062",
+    "github:org/repo#0",
+    "github:org/repo#059",
+    "github:org/.#1",
+    "github:org/..#1",
+  ])("refuses %s before reading the source", async (source) => {
+    const result = await cli([source]);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("source_malformed");
+    expect(calls).toEqual([]);
+    expect(runs.some(([command]) => command === "gh")).toBe(false);
+  });
 
   it("refuses a redirect from ZER-999 to ZER-62 before asking Jev", async () => {
     const result = await cli(["linear:ZER-999"]);
     expect(result.code).toBe(1);
     expect(result.stderr).toContain("source_not_found");
+    expect(result.stdout).toBe("");
+    expect(calls).toHaveLength(1);
+    expect(await readdir(store)).toEqual([]);
+  });
+
+  it("refuses a redirect to a malformed Task as source_not_found before parsing its fields", async () => {
+    linearPayload = { data: { issue: { identifier: "ZER-62" } } };
+    const result = await cli(["linear:ZER-999"]);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("refused: source_not_found at identifier");
     expect(result.stdout).toBe("");
     expect(calls).toHaveLength(1);
     expect(await readdir(store)).toEqual([]);
@@ -175,6 +190,7 @@ describe("work-request CLI", () => {
     "op://",
     "op://vault/item",
     "op://vault//field",
+    "op:// / / ",
     "op://vault/item/field\nother",
   ])("refuses invalid reference %j before running op", async (reference) => {
     const result = await cli(["linear:ZER-62"], { HOMER_LINEAR_API_KEY_REF: reference });
@@ -185,13 +201,17 @@ describe("work-request CLI", () => {
     expect(calls).toEqual([]);
   });
 
-  it.each(["environment", "1Password"])("refuses a multiline key from %s", async (origin) => {
-    const multiline = `${LINEAR_KEY}\r\n${CLOUDFLARE_TOKEN}`;
-    opResult.stdout = multiline;
+  it.each([
+    ["environment", `${LINEAR_KEY}\r\n${CLOUDFLARE_TOKEN}`],
+    ["1Password", `${LINEAR_KEY}\r\n${CLOUDFLARE_TOKEN}`],
+    ["environment", `${LINEAR_KEY}\0${CLOUDFLARE_TOKEN}`],
+    ["1Password", `${LINEAR_KEY}\0${CLOUDFLARE_TOKEN}`],
+  ])("refuses a multiline or NUL key from %s", async (origin, badKey) => {
+    opResult.stdout = badKey;
     const result = await cli(
       ["linear:ZER-62"],
       origin === "environment"
-        ? { HOMER_LINEAR_API_KEY: multiline }
+        ? { HOMER_LINEAR_API_KEY: badKey }
         : { HOMER_LINEAR_API_KEY_REF: "op://vault/item/field" },
     );
     expect(result.code).toBe(2);
@@ -211,8 +231,10 @@ describe("work-request CLI", () => {
 
   it.each([
     { flags: ["--store", ""], env: {} },
+    { flags: ["--store", "   "], env: {} },
     { flags: ["--store="], env: {} },
     { flags: [], env: { HOMER_WORK_REQUEST_STORE: "" } },
+    { flags: [], env: { HOMER_WORK_REQUEST_STORE: "   " } },
     { flags: [], env: { HOMER_WORK_REQUEST_STORE: undefined, HOME: "" } },
     { flags: [], env: { HOMER_WORK_REQUEST_STORE: undefined, HOME: "relative" } },
   ])("refuses invalid store settings %o without using cwd", async ({ flags, env }) => {
@@ -223,6 +245,7 @@ describe("work-request CLI", () => {
     const result = await cli(["linear:ZER-62", ...flags], env, store);
     expect(result.code).toBe(2);
     expect(result.stdout).toBe("");
+    expect(result.stderr).toMatch(/set HOMER_WORK_REQUEST_STORE or --store\.|^usage:/);
     expect(runs).toEqual([]);
     expect(calls).toEqual([]);
     expect(await readdir(store, { recursive: true })).toEqual(before);
@@ -266,6 +289,29 @@ describe("work-request CLI", () => {
     [[]],
     [{}],
     [{ data: null }],
+    [{ data: null, errors: [] }],
+    [{ errors: [{ path: ["issue"], extensions: { code: "ENTITY_NOT_FOUND" } }] }],
+    [
+      {
+        data: null,
+        errors: [
+          {
+            path: ["issue"],
+            message: `Entity not found: Issue ${LINEAR_KEY}`,
+            extensions: { code: "FORBIDDEN" },
+          },
+        ],
+      },
+    ],
+    [
+      {
+        data: null,
+        errors: [
+          { path: ["issue"], extensions: { code: "ENTITY_NOT_FOUND" } },
+          { message: "denied" },
+        ],
+      },
+    ],
     [{ data: [] }],
     [{ data: {} }],
     [{ data: { issue: [] } }],
@@ -323,6 +369,24 @@ describe("work-request CLI", () => {
           extensions: { code: "INVALID_INPUT" },
         },
       ],
+    },
+    {
+      data: null,
+      errors: [{ path: ["issue"], extensions: { code: "ENTITY_NOT_FOUND" } }],
+    },
+    {
+      data: null,
+      errors: [
+        {
+          path: ["issue"],
+          message: "Entity not found: Issue",
+          extensions: { code: "INVALID_INPUT" },
+        },
+      ],
+    },
+    {
+      data: null,
+      errors: [{ path: ["issue"], message: "Entity not found: Issue" }],
     },
   ])("refuses a missing Linear Task with exit 1 (#%#)", async (payload) => {
     linearPayload = payload;

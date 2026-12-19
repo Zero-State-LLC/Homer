@@ -77,7 +77,7 @@ export async function runCli(
     (home !== undefined && isAbsolute(home)
       ? join(home, ".local", "state", "homer", "work-requests")
       : undefined);
-  if (storeDirectory === undefined || storeDirectory === "") {
+  if (storeDirectory === undefined || storeDirectory.trim() === "") {
     out.stderr("error: set HOMER_WORK_REQUEST_STORE or --store.\n");
     return 2;
   }
@@ -165,7 +165,12 @@ function parseArguments(
     const argument = argv[index] ?? "";
     if (argument.startsWith("--")) {
       const value = argv[index + 1];
-      if (!FLAGS.has(argument) || value === undefined || value === "" || value.startsWith("--")) {
+      if (
+        !FLAGS.has(argument) ||
+        value === undefined ||
+        value.trim() === "" ||
+        value.startsWith("--")
+      ) {
         return undefined;
       }
       flags[argument] = value;
