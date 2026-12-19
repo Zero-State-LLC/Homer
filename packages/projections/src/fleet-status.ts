@@ -4,6 +4,7 @@ import {
   type FleetMachine,
   type FleetReport,
 } from "@zs-home/shared-contracts/workers";
+import { utcMs } from "./utc-ms.js";
 
 /**
  * The fleet status Projection (fleet monitoring spec, "Status view"): every
@@ -34,7 +35,7 @@ export interface FleetStatusConfiguredMachine {
 }
 
 export interface FleetStatusOptions {
-  /** Milliseconds since the epoch. */
+  /** Finite milliseconds since the epoch. */
   now: number;
 }
 
@@ -98,44 +99,44 @@ function unknownReason(machine: FleetMachine, sparkdash: FleetReport["sparkdash"
   return "The Fleet Collector reported this machine as unknown.";
 }
 
+type FleetFreshness = Pick<FleetStatus, "state" | "reason"> & { collected: number | null };
+
 /** The fleet's freshness, judged by when the latest report was collected. */
-function freshness(
-  snapshot: FleetStatusSnapshot | null,
-  now: number,
-): { state: FleetStatus["state"]; reason: string | null } {
-  if (!snapshot) return { state: "none", reason: "No Fleet Report has arrived." };
-  const collected = Date.parse(snapshot.collectedAt);
+function freshness(snapshot: FleetStatusSnapshot | null, now: number): FleetFreshness {
+  if (!snapshot) return { state: "none", reason: "No Fleet Report has arrived.", collected: null };
+  const collected = utcMs(snapshot.collectedAt);
+  if (collected === null)
+    return { state: "stale", reason: "The latest report's time does not parse.", collected };
   const age = now - collected;
-  if (!Number.isFinite(collected))
-    return { state: "stale", reason: "The latest report's time does not parse." };
   if (age < -FLEET_CLOCK_SKEW_MS)
     return {
+      collected,
       state: "stale",
       reason: `The latest report was collected at ${snapshot.collectedAt}, ahead of Homer's clock.`,
     };
   if (age > FLEET_FRESH_MS)
     return {
+      collected,
       state: "stale",
       reason: `No report for ${minutes(age)}. The last was collected at ${snapshot.collectedAt}.`,
     };
-  return { state: "fresh", reason: null };
+  return { state: "fresh", reason: null, collected };
 }
 
 function machineStatus(
   machine: FleetMachine,
   snapshot: FleetStatusSnapshot,
-  fleet: Pick<FleetStatus, "state" | "reason">,
+  fleet: FleetFreshness,
   now: number,
 ): Pick<FleetStatusMachine, "status" | "reason"> {
-  const collectedAt = Date.parse(snapshot.collectedAt);
-  if (!Number.isFinite(collectedAt)) return { status: "unknown", reason: fleet.reason };
+  if (fleet.collected === null) return { status: "unknown", reason: fleet.reason };
   if (fleet.state === "stale") return { status: "stale", reason: fleet.reason };
   if (machine.lastSeenAt === null)
     return { status: "unknown", reason: "The Fleet Collector has no successful read of it yet." };
-  const lastSeen = Date.parse(machine.lastSeenAt);
-  if (!Number.isFinite(lastSeen))
+  const lastSeen = utcMs(machine.lastSeenAt);
+  if (lastSeen === null)
     return { status: "unknown", reason: "The machine's last read time does not parse." };
-  const behind = collectedAt - lastSeen;
+  const behind = fleet.collected - lastSeen;
   if (behind < -FLEET_CLOCK_SKEW_MS || now - lastSeen < -FLEET_CLOCK_SKEW_MS)
     return {
       status: "stale",
@@ -155,7 +156,11 @@ function machineStatus(
  * Every configured Machine, in configuration order, then any reported Machine
  * the configuration does not hold. A Machine is up or down only when the latest
  * report is fresh and its own last read is too; otherwise it is stale or
- * unknown, never up.
+ * unknown, never up. An invalid UTC collection time makes the fleet stale and
+ * reported Machines unknown. In a fresh report an invalid last read makes
+ * only that Machine unknown.
+ *
+ * @throws RangeError("invalid_now") for a non-finite caller clock, even without a report.
  */
 export function projectFleetStatus(
   snapshot: FleetStatusSnapshot | null,
@@ -206,7 +211,7 @@ function row(
   name: string,
   configured: boolean,
   snapshot: FleetStatusSnapshot,
-  fleet: Pick<FleetStatus, "state" | "reason">,
+  fleet: FleetFreshness,
   now: number,
 ): FleetStatusMachine {
   return {

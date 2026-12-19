@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import {
   deriveRunnerJobTiming,
+  latestReceipt,
   parseRunnerJobSample,
   projectRunnerTimings,
   type RunnerJobSample,
@@ -144,7 +145,7 @@ it("counts redeliveries once and keeps the first 50 distinct evidence URLs in so
   });
   expect(report[0]?.evidenceUrls).toEqual(sortedUrls.slice(0, 50));
   expect(report[0]!.warnings).not.toContain("conflicting_attempt_evidence");
-  expect(projectRunnerTimings(input.reverse(), options)).toEqual(report);
+  expect(projectRunnerTimings([...input].reverse(), options)).toEqual(report);
 
   const rerun = sample({ runAttempt: 2, evidenceUrl: evidenceBase });
   expect(projectRunnerTimings([...input, rerun], options)[0]?.evidenceUrls).toEqual([
@@ -165,6 +166,29 @@ it("uses the latest receipt to validate timing regardless of input order", () =>
   });
   expect(projectRunnerTimings([later, early], { ...options, minP50: 1 })).toEqual(report);
 });
+
+it.each(["2026-11-22T15:00:00.123001Z", "2026-11-22T15:00:00.123999Z"])(
+  "breaks collection millisecond ties by canonical receipt order (%s)",
+  (collectedAt) => {
+    const a = parseRunnerJobSample(sample({ collectedAt: "2026-11-22T15:00:00.123001Z" }));
+    const b = parseRunnerJobSample(
+      reordered({
+        ...a,
+        collectedAt,
+        evidenceUrl: a.evidenceUrl + "?receipt=2",
+        provenance: reordered({ ...a.provenance, deliveryId: "test-delivery-2" }),
+      }),
+    );
+    // The summary combines URLs and does not expose the selected receipt.
+    expect(latestReceipt(a, b)).toBe(a);
+    expect(latestReceipt(b, a)).toBe(a);
+    const report = projectRunnerTimings([a, b], options);
+    expect(report).toMatchObject([
+      { distinctAttempts: 1, successfulTimings: 1, evidenceUrls: [a.evidenceUrl, b.evidenceUrl] },
+    ]);
+    expect(projectRunnerTimings([b, a], options)).toEqual(report);
+  },
+);
 
 it("groups distinct attempts whose commit SHA differs only in case", () => {
   const upper = sample({ headSha: sha.toUpperCase(), runAttempt: 2 });
@@ -229,19 +253,31 @@ it.each(["2026-02-30T14:00:00.5Z", "2026-11-22T14:00:00.1234567890Z"])(
   },
 );
 
-it.each(["\r\n", "\t", "\u001b", "\u007f", "\u0085", " ", "\u00a0", "a".repeat(1024)])(
-  "rejects unsafe evidence and Provenance URLs containing %.20j",
-  (unsafe) => {
-    const url = "https://github.com/example/ci/" + unsafe + "actions";
-    const original = sample();
-    expect(() => parseRunnerJobSample({ ...original, evidenceUrl: url })).toThrow(
-      "invalid_runner_measurement",
-    );
-    expect(() =>
-      parseRunnerJobSample({ ...original, provenance: { ...original.provenance, sourceUrl: url } }),
-    ).toThrow("invalid_runner_measurement");
-  },
-);
+it.each([
+  "\r\n",
+  "\t",
+  "\u001b",
+  "\u007f",
+  "\u0085",
+  " ",
+  "\u00a0",
+  "\u200b",
+  "\u200f",
+  "\u202e",
+  "\u2066",
+  "\u2069",
+  "\u{e0001}",
+  "a".repeat(1024),
+])("rejects unsafe evidence and Provenance URLs (case %#)", (unsafe) => {
+  const url = "https://github.com/example/ci/" + unsafe + "actions";
+  const original = sample();
+  expect(() => parseRunnerJobSample({ ...original, evidenceUrl: url })).toThrow(
+    "invalid_runner_measurement",
+  );
+  expect(() =>
+    parseRunnerJobSample({ ...original, provenance: { ...original.provenance, sourceUrl: url } }),
+  ).toThrow("invalid_runner_measurement");
+});
 
 it.each(["build\u0085job", "CI\u009fchecks"])(
   "accepts C1 characters in job names %j",

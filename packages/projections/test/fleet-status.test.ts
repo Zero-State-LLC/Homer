@@ -155,26 +155,47 @@ it("does not trust a report collected more than a minute ahead of Homer's clock"
 
 it.each([NaN, Infinity, -Infinity])("rejects a non-finite projection clock (%s)", (now) => {
   const old = snapshot({ collectedAt: iso(T0 - 7 * 24 * 60 * 60_000) });
-  expect(() => status(old, now)).toThrow(RangeError);
-  expect(() => status(null, now)).toThrow(RangeError);
+  for (const report of [null, old, snapshot()]) {
+    expect(() => status(report, now)).toThrow(new RangeError("invalid_now"));
+  }
 });
 
-it("shows an unparseable last read as unknown within a fresh report", () => {
-  const view = status(snapshot({ machines: [machine({ lastSeenAt: "invalid" }), bosgame] }));
+it("truncates fractional Fleet Report and Machine times to milliseconds at the skew limit", () => {
+  const view = status(
+    snapshot({
+      collectedAt: "2026-11-25T18:00:00.000999999Z",
+      machines: [machine({ lastSeenAt: "2026-11-25T18:01:00.000999999Z" })],
+    }),
+    T0,
+  );
   expect(view.state).toBe("fresh");
-  expect(view.machines[0]).toMatchObject({ status: "unknown", reported: "up" });
-  expect(view.machines[1]?.status).toBe("up");
+  expect(view.machines[0]?.status).toBe("up");
 });
 
-it("shows reported Machines as unknown when the Fleet Report collection time does not parse", () => {
-  const view = status(snapshot({ collectedAt: "invalid" }));
-  expect(view.state).toBe("stale");
-  expect(view.machines[0]).toMatchObject({
-    status: "unknown",
-    reported: "up",
-    reason: "The latest report's time does not parse.",
-  });
-});
+const invalidTimes = ["invalid", "2026-02-30T18:00:00Z", "2026-11-25", "2026-11-25T19:00:00+01:00"];
+
+it.each(invalidTimes)(
+  "shows an invalid last read (%s) as unknown within a fresh report",
+  (lastSeenAt) => {
+    const view = status(snapshot({ machines: [machine({ lastSeenAt }), bosgame] }));
+    expect(view.state).toBe("fresh");
+    expect(view.machines[0]).toMatchObject({ status: "unknown", reported: "up" });
+    expect(view.machines[1]?.status).toBe("up");
+  },
+);
+
+it.each(invalidTimes)(
+  "shows reported Machines as unknown for an invalid collection time (%s)",
+  (collectedAt) => {
+    const view = status(snapshot({ collectedAt }));
+    expect(view.state).toBe("stale");
+    expect(view.machines[0]).toMatchObject({
+      status: "unknown",
+      reported: "up",
+      reason: "The latest report's time does not parse.",
+    });
+  },
+);
 
 it.each([
   { reference: "the report", collectedAt: T0, now: T0 + 30_000 },

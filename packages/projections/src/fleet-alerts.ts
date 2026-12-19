@@ -3,6 +3,7 @@ import {
   type FleetStatusConfiguredMachine,
   type FleetStatusSnapshot,
 } from "./fleet-status.js";
+import { utcMs } from "./utc-ms.js";
 
 /**
  * The fleet's Alerts (fleet monitoring spec, "Alerts to Buzz"): the Alerts the latest Fleet
@@ -87,6 +88,11 @@ export interface FleetAlertOptions {
   held?: readonly FleetHeldOccurrence[];
 }
 
+/**
+ * Before the first Fleet Report neither clock is needed. With a report,
+ * the Machine view uses collectedAt as its clock and the fleet uses options.now.
+ * @throws RangeError("invalid_now") if either clock is invalid.
+ */
 export function projectFleetAlerts(
   snapshot: FleetStatusSnapshot | null,
   configured: readonly FleetStatusConfiguredMachine[],
@@ -98,7 +104,8 @@ export function projectFleetAlerts(
   const hold: string[] = [];
   const holdExcept: string[] = [];
   const unseen = ALERTS_UNSEEN.has(snapshot.sparkdash.state);
-  const collected = Date.parse(snapshot.collectedAt);
+  const collected = utcMs(snapshot.collectedAt);
+  if (collected === null) throw new RangeError("invalid_now");
   // Each machine as the report itself saw it, so a stale fleet holds its machine Alerts.
   const asReported = projectFleetStatus(snapshot, configured, { now: collected });
   for (const machine of asReported.machines) {

@@ -1,3 +1,5 @@
+import { utcMs } from "./utc-ms.js";
+
 /** Source-linked, read-only GitHub Job Attempt measurements. No runner mutation or dispatch. */
 export type RunnerJobStatus = "queued" | "in_progress" | "completed" | "unknown";
 export type RunnerJobConclusion =
@@ -147,23 +149,8 @@ function boundString(value: unknown, max: number): value is string {
     })
   );
 }
-function utcMs(value: unknown): number | null {
-  if (typeof value !== "string") return null;
-  const m = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?Z$/.exec(value);
-  if (!m) return null;
-  const fraction = (m[2] ?? "").slice(0, 3).padEnd(3, "0");
-  const ms = Date.parse(`${m[1]}.${fraction}Z`);
-  if (!Number.isFinite(ms) || new Date(ms).toISOString().slice(0, 19) !== m[1]) return null;
-  return ms;
-}
 function validGithubUrl(value: unknown): value is string {
-  if (typeof value !== "string" || value.length > 1024 || /\s/.test(value)) return false;
-  if (
-    [...value].some((character) => {
-      const code = character.charCodeAt(0);
-      return code < 32 || (code >= 127 && code <= 159);
-    })
-  )
+  if (typeof value !== "string" || value.length > 1024 || /[\s\p{Cc}\p{Cf}]/u.test(value))
     return false;
   try {
     const u = new URL(value);
@@ -306,6 +293,12 @@ function nearestRank(sorted: readonly number[], percent: number): number {
 function attemptId(s: RunnerJobSample): string {
   return JSON.stringify([s.repositoryId, s.workflowRunId, s.runAttempt, s.jobId]);
 }
+/** Both receipts are parsed in canonical field order for the same Job Attempt version. */
+export function latestReceipt(a: RunnerJobSample, b: RunnerJobSample): RunnerJobSample {
+  const difference = utcMs(a.collectedAt)! - utcMs(b.collectedAt)!;
+  if (difference !== 0) return difference > 0 ? a : b;
+  return JSON.stringify(a) <= JSON.stringify(b) ? a : b;
+}
 function groupId(s: RunnerJobSample): string {
   return JSON.stringify([
     s.repositoryId,
@@ -347,7 +340,6 @@ export function projectRunnerTimings(
   // version belongs to carries the warning, whatever order the input came in.
   type AttemptVersion = {
     sample: RunnerJobSample;
-    collectedMs: number;
     urls: Set<string>;
   };
   const attempts = new Map<string, Map<string, AttemptVersion>>();
@@ -360,10 +352,9 @@ export function projectRunnerTimings(
       attempts.set(id, versions);
     }
     const canonical = JSON.stringify(attemptFields.map((field) => s[field]));
-    const collectedMs = utcMs(s.collectedAt)!;
     const version = versions.get(canonical);
     if (!version) {
-      versions.set(canonical, { sample: s, collectedMs, urls: new Set([s.evidenceUrl]) });
+      versions.set(canonical, { sample: s, urls: new Set([s.evidenceUrl]) });
       continue;
     }
     version.urls.add(s.evidenceUrl);
@@ -373,10 +364,7 @@ export function projectRunnerTimings(
     }
     // Use the latest receipt so a Job Attempt seen again can validate times
     // that were ahead of the first receipt, regardless of delivery order.
-    if (collectedMs > version.collectedMs) {
-      version.sample = s;
-      version.collectedMs = collectedMs;
-    }
+    version.sample = latestReceipt(version.sample, s);
   }
   type Bucket = {
     sample: RunnerJobSample;
