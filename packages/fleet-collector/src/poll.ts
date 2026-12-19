@@ -24,7 +24,7 @@ export interface CollectorState {
   /** The newest history entry turned into events. */
   cursor: Cursor | null;
   /** Mapped alerts from the last enabled poll, updated by queued transitions while disabled. */
-  active: { key: string; startsAt: number }[];
+  active: { key: string; unitId?: string; startsAt: number }[];
   /** `collector_gap` and `sparkdash_restarted`, kept until a `2xx` answers a report that carried them. */
   held: { code: HeldCode; since: string }[];
   /** Since when each present condition has held. */
@@ -128,12 +128,13 @@ export function setPresent(
   return next;
 }
 
-interface Reads {
+type Reads = {
   state: SparkdashState;
   version: string | null;
-  metrics: Map<string, MetricsUnit> | undefined;
-  alerts: AlertsRead | undefined;
-}
+} & (
+  | { alerts: AlertsRead; metrics: Map<string, MetricsUnit> | undefined }
+  | { alerts: undefined; metrics: undefined }
+);
 
 function readAll(read: SparkdashRead): Reads {
   const { health, metrics, alerts } = read;
@@ -199,7 +200,7 @@ function history(
   let active = alerts.enabled
     ? alerts.active
         .filter((a) => machineOf(a.unitId) !== undefined)
-        .map(({ key, startsAt }) => ({ key, startsAt }))
+        .map(({ key, unitId, startsAt }) => ({ key, unitId, startsAt }))
     : [...state.active];
   for (const entry of flow.entries) {
     if (events.length >= input.queueRoom) break;
@@ -221,11 +222,11 @@ function history(
       if (event === undefined) return SHAPE_CHANGED;
       events.push(event);
       if (!alerts.enabled) {
-        const { key, startsAt } = entry;
+        const { key, unitId, startsAt } = entry;
         if (entry.status === "resolved") {
           active = active.filter((a) => a.key !== key || a.startsAt !== startsAt);
         } else if (!active.some((a) => a.key === key && a.startsAt === startsAt)) {
-          active.push({ key, startsAt });
+          active.push({ key, unitId, startsAt });
         }
       }
     }
@@ -234,9 +235,14 @@ function history(
   }
   if (!alerts.enabled) return { events, cursor, held, active };
   for (const was of state.active) {
-    // Older state or a changed configuration can include a now unmapped unit.
-    const sep = was.key.lastIndexOf(":");
-    if (sep < 0 || machineOf(was.key.slice(0, sep)) === undefined) continue;
+    let unitId = was.unitId;
+    if (unitId === undefined) {
+      // Older state files only stored the composite key.
+      const sep = was.key.lastIndexOf(":");
+      if (sep < 0) continue;
+      unitId = was.key.slice(0, sep);
+    }
+    if (machineOf(unitId) === undefined) continue;
     const still = active.some((a) => a.key === was.key && a.startsAt === was.startsAt);
     const cleared = alerts.recent.some(
       (e) => e.status === "resolved" && e.key === was.key && e.startsAt === was.startsAt,

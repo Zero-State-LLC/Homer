@@ -249,6 +249,31 @@ describe("the Collector runtime", () => {
     expect(delivered[0]!.collectedAt).toBe(new Date(START + 20 * 30_000 + 300_000).toISOString());
   });
 
+  it("serializes a poll and a Reachability Check in either order without losing writes", async () => {
+    const results: CheckResult[] = ["failure", "failure", "up"];
+    const h = harness({
+      reads: () => read({ alerts: ok(alertsBody(range(1, 1))) }),
+      check: () => results.shift() ?? "up",
+    });
+    await h.collector.checkOnce();
+    h.tick(60_000);
+    await Promise.all([h.collector.pollOnce(), h.collector.checkOnce()]);
+    const down = await h.store.load();
+    expect(down.collector.cursor?.id).toBe(1);
+    expect(down.reachability["pc-one"]?.state).toBe("down");
+    expect(keys(down.queue)).toEqual([`homer:machine.alert_fired:pc-one:reachability:${START}`]);
+
+    h.tick(60_000);
+    await Promise.all([h.collector.checkOnce(), h.collector.pollOnce()]);
+    expect(keys(h.posts[1]!.events)).toEqual([
+      `homer:machine.alert_fired:pc-one:reachability:${START}`,
+      `homer:machine.alert_cleared:pc-one:reachability:${START}`,
+    ]);
+    const up = await h.store.load();
+    expect(up.reachability["pc-one"]?.state).toBe("up");
+    expect(up.queue).toEqual([]);
+  });
+
   it("coalesces a poll asked for while one is still running", async () => {
     let reads = 0;
     let release: () => void = () => undefined;

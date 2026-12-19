@@ -181,6 +181,30 @@ describe("each poll", () => {
     expect(down.snapshot.machines.map((m) => m.state)).toEqual(["unknown", "unknown", "up"]);
   });
 
+  it("accepts fresh metrics with alerts disabled but never with /api/alerts unreachable", () => {
+    const first = run();
+    const now = NOW + 30_000;
+    const metrics = ok(
+      metricsText([
+        { ...units[0]!, name: "New name", kind: "host", collectors: { gpu: now / 1000 } },
+      ]),
+    );
+    const down = run({ state: first.state, now, read: read({ metrics, alerts: "unreachable" }) });
+    expect(down.snapshot.sparkdash.state).toBe("unreachable");
+    expect(down.snapshot.machines[0]).toEqual({ ...first.snapshot.machines[0], state: "unknown" });
+    expect(down.state).toEqual(first.state);
+    expect(down.events).toEqual([]);
+
+    const off = run({
+      state: down.state,
+      now,
+      read: read({ metrics, alerts: ok(alertsBody([], [], false)) }),
+    });
+    expect(off.state.lastSeen["delphi"]).toBe(now);
+    expect(off.state.names["delphi"]).toBe("New name");
+    expect(off.state.kinds["delphi"]).toBe("host");
+  });
+
   it("turns a firing and then a resolved entry into one fired and one cleared event, keyed by the same startsAt", () => {
     const first = run({
       read: read({ alerts: ok(alertsBody([entry({ id: 1, status: "firing" })], [activeAlert()])) }),
@@ -284,6 +308,16 @@ describe("each poll", () => {
     expect(codes(run({ state, config: mapped }).state)).toEqual(["collector_gap"]);
   });
 
+  it("uses the stored unitId for a gap even if the rule id contains a colon", () => {
+    const ruleId = "gpu:thermal";
+    // Live responses still have to satisfy the rule id contract.
+    expect(parseAlerts(alertsBody([], [activeAlert("delphi", ruleId)]))).toBe("shape_changed");
+    const active = [{ unitId: "delphi", key: `delphi:${ruleId}`, startsAt: T0 }];
+    const gone = run({ state: { ...initialState(), active } });
+    expect(codes(gone.state)).toEqual(["collector_gap"]);
+    expect(gone.events).toEqual([]);
+  });
+
   it("detects an alert lost while alerts were off only when they return", () => {
     const first = run({ read: read({ alerts: ok(alertsBody([], [activeAlert()])) }) });
     const off = run({ state: first.state, read: read({ alerts: ok(alertsBody([], [], false)) }) });
@@ -294,6 +328,30 @@ describe("each poll", () => {
     expect(back.events).toEqual([]);
   });
 
+  it("fires a new occurrence on resume and reports the old one missing without a clear", () => {
+    const first = run({
+      read: read({ alerts: ok(alertsBody([entry({ id: 1, status: "firing" })], [activeAlert()])) }),
+    });
+    const off = run({
+      state: first.state,
+      read: read({ alerts: ok(alertsBody([entry({ id: 1, status: "firing" })], [], false)) }),
+    });
+    expect(off.state.held).toEqual([]);
+    const startsAt = NOW + 30_000;
+    const recent = [entry({ id: 2, status: "firing", startsAt })];
+    const active = [activeAlert("delphi", "thermal", startsAt)];
+    const back = run({
+      state: off.state,
+      now: NOW + 60_000,
+      read: read({ alerts: ok(alertsBody(recent, active)) }),
+    });
+    expect(back.events.map((e) => e.eventKey)).toEqual([
+      `sparkdash:machine.alert_fired:delphi:thermal:${startsAt}`,
+    ]);
+    expect(codes(back.state)).toEqual(["collector_gap"]);
+    expect(back.state.active).toEqual([{ unitId: "delphi", key: "delphi:thermal", startsAt }]);
+  });
+
   it("detects a missing alert that fired in history processed while alerts were off", () => {
     const recent = [
       entry({ id: 1, status: "firing", unitId: "lab-box" }),
@@ -301,7 +359,7 @@ describe("each poll", () => {
     ];
     const off = run({ read: read({ alerts: ok(alertsBody(recent, [], false)) }) });
     expect(off.events.map((e) => e.kind)).toEqual(["machine.alert_fired"]);
-    expect(off.state.active).toEqual([{ key: "delphi:thermal", startsAt: T0 }]);
+    expect(off.state.active).toEqual([{ unitId: "delphi", key: "delphi:thermal", startsAt: T0 }]);
     expect(off.state.held).toEqual([]);
     const back = run({ state: off.state, read: read({ alerts: ok(alertsBody(recent)) }) });
     expect(back.events).toEqual([]);
@@ -317,7 +375,7 @@ describe("each poll", () => {
     });
     expect(off.events.map((e) => e.kind)).toEqual(["machine.alert_cleared"]);
     expect(off.state.active).toEqual([]);
-    expect(first.state.active).toEqual([{ key: "delphi:thermal", startsAt: T0 }]);
+    expect(first.state.active).toEqual([{ unitId: "delphi", key: "delphi:thermal", startsAt: T0 }]);
     // History is contiguous, but no longer includes the resolution.
     const newer = entry({ id: 2, status: "firing", unitId: "lab-box" });
     const back = run({ state: off.state, read: read({ alerts: ok(alertsBody([newer])) }) });
@@ -336,11 +394,13 @@ describe("each poll", () => {
     const first = run({ read: read({ alerts: ok(alertsBody([], [activeAlert()])) }) });
     const full = run({ state: first.state, read: disabled, queueRoom: 2 });
     expect(full.state.active).toEqual([
-      { key: "delphi:thermal", startsAt: T0 },
-      { key: "delphi:thermal", startsAt: T0 + 1 },
+      { unitId: "delphi", key: "delphi:thermal", startsAt: T0 },
+      { unitId: "delphi", key: "delphi:thermal", startsAt: T0 + 1 },
     ]);
     const resumed = run({ state: full.state, read: disabled });
-    expect(resumed.state.active).toEqual([{ key: "delphi:thermal", startsAt: T0 + 1 }]);
+    expect(resumed.state.active).toEqual([
+      { unitId: "delphi", key: "delphi:thermal", startsAt: T0 + 1 },
+    ]);
   });
 
   it("turns ids 101 to 300 after cursor 90 into events with collector_gap", () => {
