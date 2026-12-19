@@ -27,7 +27,7 @@ export function parseTimelineFilters(url: URL, requireProjectId: boolean): Timel
   new Intl.DateTimeFormat("en", { timeZone });
   const projectId = params.get("projectId");
   if (projectId === null && !requireProjectId) return { timeZone };
-  if (projectId === null || !/^project:[a-z0-9-]+$/.test(projectId))
+  if (projectId === null || projectId.length > 128 || !/^project:[a-z0-9-]+$/.test(projectId))
     throw new Error("invalid_timeline_filters");
   return { projectId, timeZone };
 }

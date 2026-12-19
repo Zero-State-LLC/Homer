@@ -159,6 +159,23 @@ it("validates the exact query contract before opening the Event Ledger", async (
   expect(html).not.toContain("Verified Event Ledger prefix");
 });
 
+it("accepts a 128-character Project ID and rejects longer IDs before reading the Event Ledger", async () => {
+  const atLimit = "project:".padEnd(128, "a");
+  const accepted = await request(`${api}?projectId=${atLimit}`);
+  expect(accepted.status).toBe(200);
+  expect(await accepted.json()).toMatchObject({ filters: { projectId: atLimit } });
+
+  const e: Env = { ...env };
+  delete e.EVENT_LEDGER;
+  const oversized = `?projectId=${atLimit}a`;
+  const rejected = await request(api + oversized, { e });
+  expect(rejected.status).toBe(400);
+  expect(await rejected.json()).toEqual({ error: "invalid_timeline_filters" });
+  const page = await request(workspace + oversized, { e });
+  expect(page.status).toBe(400);
+  expect(await page.text()).toContain("<p>invalid_timeline_filters</p>");
+});
+
 it("distinguishes empty verified history from an unavailable Event Ledger", async () => {
   const response = await request(`${api}${query}`);
   expect(response.status).toBe(200);
@@ -369,15 +386,37 @@ it("renders every Projection warning, including dependency cycles and unexpected
   expect(html).toContain("Dependencies: beta, missing");
 });
 
-it("rejects an Event Ledger prefix over 2,000 entries", async () => {
+it("applies a Correction at entry 2,000 and refuses the entire prefix at 2,001", async () => {
   const stub = env.EVENT_LEDGER.get(env.EVENT_LEDGER.idFromName("event-ledger"));
+  const plan = activity("plan", "milestone.planned", "linear", { milestoneId: "launch" });
   await runInDurableObject(stub, (ledger) => {
-    for (let sequence = 1; sequence <= 2_001; sequence++) {
+    expect(ledger.appendActivityEvent(plan).outcome).toBe("appended");
+    for (let sequence = 2; sequence < 2_000; sequence++) {
       const outcome = ledger.appendActivityEvent(event(`timeline-boundary-${sequence}`));
       if (outcome.outcome !== "appended") throw new Error(`Append failed at ${sequence}`);
     }
-    expect(ledger.head()?.sequence).toBe(2_001);
+    expect(
+      ledger.appendCorrection({
+        contract: "home.correction/v1",
+        correctionId: "boundary-plan",
+        targetEventKey: plan.eventKey,
+        action: "supersede",
+        reason: "Linear corrected the plan",
+        replacement: { ...plan, subject: "Corrected launch" },
+        provenance: plan.provenance,
+      }),
+    ).toMatchObject({ outcome: "appended", receipt: { sequence: 2_000 } });
   });
+  const atLimit = await request(`${api}${query}`);
+  expect(atLimit.status).toBe(200);
+  expect(await atLimit.json()).toMatchObject({
+    state: "ready",
+    head: { sequence: 2_000 },
+    timeline: { milestones: [{ id: "launch", subject: "Corrected launch" }] },
+  });
+
+  await append({ ...event("over-limit"), projectId: "project:other" });
+  expect((await stub.head())?.sequence).toBe(2_001);
   const response = await request(`${api}${query}`);
   expect(response.status).toBe(413);
   expect(await response.json()).toEqual({ error: "timeline_history_too_large" });

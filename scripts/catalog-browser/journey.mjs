@@ -613,12 +613,14 @@ try {
   assert.equal((await work.request.get(base + "/v1/admin/runners/config")).status(), 401);
 
   assert.equal((await fetch(base + "/__fixture/timeline-seed")).status, 200);
-  await work.setViewportSize({ width: 1280, height: 720 });
+  await work.setViewportSize({ width: 320, height: 740 });
   assert.equal((await work.goto(base + "/v1/workspace/timeline"))?.status(), 200);
   assert.equal(
     await work.getByRole("status").innerText(),
     "Enter a Project ID to view its Project Timeline.",
   );
+  assert(await work.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await work.setViewportSize({ width: 1280, height: 720 });
   await work.getByLabel("Project ID", { exact: true }).fill("project:timeline-browser");
   await work.getByLabel("Display Time Zone", { exact: true }).fill("America/Los_Angeles");
   const applyTimelineFilters = work.getByRole("button", { name: "Apply filters", exact: true });
@@ -653,7 +655,9 @@ try {
       path: join(process.env.ADMIN_SCREENSHOT_DIR, "timeline-mobile.png"),
       fullPage: true,
     });
-  await work.setViewportSize({ width: 1280, height: 720 });
+  assert.equal((await work.goto(base + "/v1/workspace/timeline?projectId=bad"))?.status(), 400);
+  assert.match(await work.getByRole("alert").innerText(), /invalid_timeline_filters/);
+  assert(await work.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await workContext.close();
   console.log(
     "PASS: project timeline browser journey, correction replay, civil planned date, unknown/unattributed states and mobile reflow",
