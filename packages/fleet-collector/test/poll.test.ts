@@ -3,6 +3,7 @@ import {
   acknowledgeReport,
   buildFleetReport,
   initialState,
+  parseAlerts,
   poll,
   type CollectorState,
   type PollInput,
@@ -114,6 +115,59 @@ describe("each poll", () => {
     expect(shaped.state.cursor).toBeNull();
   });
 
+  it("discards fresh metrics and partial events when history fails validation", () => {
+    const first = run();
+    const changed = {
+      ...units[0]!,
+      name: "New name",
+      kind: "host",
+      collectors: { gpu: NOW / 1000 + 1 },
+    };
+    // Valid epoch milliseconds for sparkDash, outside the Activity Event's four-digit year.
+    const alerts = alertsBody([
+      entry({ id: 1, status: "firing" }),
+      entry({ id: 2, status: "resolved", at: Date.UTC(10000, 0, 1) }),
+    ]);
+    expect(parseAlerts(alerts)).not.toBe("shape_changed");
+    const shaped = run({
+      state: first.state,
+      read: read({ metrics: ok(metricsText([changed])), alerts: ok(alerts) }),
+    });
+    expect(shaped.snapshot.sparkdash.state).toBe("shape_changed");
+    expect(shaped.events).toEqual([]);
+    expect(shaped.state).toEqual(first.state);
+    expect(shaped.snapshot.machines[0]).toEqual({
+      ...first.snapshot.machines[0],
+      state: "unknown",
+    });
+  });
+
+  it("uses the newest success within the current poll after the clock steps back", () => {
+    const first = run();
+    const now = NOW - 3_600_000;
+    const seen = now - 180_000;
+    const collectors = { gpu: seen / 1000, cpu: seen / 1000 - 1 };
+    const next = run({
+      state: first.state,
+      now,
+      read: read({ metrics: ok(metricsText([{ ...units[0]!, collectors }])) }),
+    });
+    expect(next.state.lastSeen["delphi"]).toBe(seen);
+    expect(next.snapshot.machines[0]?.lastSeenAt).toBe(new Date(seen).toISOString());
+    expect(now - Date.parse(next.snapshot.machines[0]!.lastSeenAt!)).toBeGreaterThan(120_000);
+    expect(next.snapshot.machines[0]?.state).toBe("stale");
+    const built = buildFleetReport({
+      reportId: "6f0b8a1e-2c3d-4e5f-8a9b-0c1d2e3f4a5b",
+      collectedAt: now,
+      snapshot: next.snapshot,
+      state: next.state,
+      queue: next.events,
+    });
+    if (!built.ok) throw new Error(built.errors.join("\n"));
+    expect(built.report.machines[0]?.state).toBe("up");
+    expect(built.report.machines[0]?.lastSeenAt).toBe(new Date(seen).toISOString());
+  });
+
   it("reports unreachable when sparkDash does not answer; the Reachability Checks still count", () => {
     const down = run({
       read: read({ alerts: "unreachable" }),
@@ -125,6 +179,30 @@ describe("each poll", () => {
       pinnedVersion: "2.91.0",
     });
     expect(down.snapshot.machines.map((m) => m.state)).toEqual(["unknown", "unknown", "up"]);
+  });
+
+  it("accepts fresh metrics with alerts disabled but never with /api/alerts unreachable", () => {
+    const first = run();
+    const now = NOW + 30_000;
+    const metrics = ok(
+      metricsText([
+        { ...units[0]!, name: "New name", kind: "host", collectors: { gpu: now / 1000 } },
+      ]),
+    );
+    const down = run({ state: first.state, now, read: read({ metrics, alerts: "unreachable" }) });
+    expect(down.snapshot.sparkdash.state).toBe("unreachable");
+    expect(down.snapshot.machines[0]).toEqual({ ...first.snapshot.machines[0], state: "unknown" });
+    expect(down.state).toEqual(first.state);
+    expect(down.events).toEqual([]);
+
+    const off = run({
+      state: down.state,
+      now,
+      read: read({ metrics, alerts: ok(alertsBody([], [], false)) }),
+    });
+    expect(off.state.lastSeen["delphi"]).toBe(now);
+    expect(off.state.names["delphi"]).toBe("New name");
+    expect(off.state.kinds["delphi"]).toBe("host");
   });
 
   it("turns a firing and then a resolved entry into one fired and one cleared event, keyed by the same startsAt", () => {
@@ -208,6 +286,123 @@ describe("each poll", () => {
     expect(codes(gone.state)).toEqual(["collector_gap"]);
   });
 
+  it("ignores a disappearing alert on an unmapped unit", () => {
+    const first = run({ read: read({ alerts: ok(alertsBody([], [activeAlert("lab-box")])) }) });
+    expect(first.state.active).toEqual([]);
+    expect(run({ state: first.state }).state.held).toEqual([]);
+    const legacy = { ...first.state, active: [{ key: "lab-box:thermal", startsAt: T0 }] };
+    expect(run({ state: legacy }).state.held).toEqual([]);
+  });
+
+  it("ignores a missing separator and matches the whole unit id in stored keys", () => {
+    const state = initialState();
+    state.active = [
+      { key: "delphiX", startsAt: T0 },
+      { key: "delphi:other:thermal", startsAt: T0 },
+    ];
+    expect(codes(run({ state }).state)).toEqual([]);
+    const mapped = {
+      ...config,
+      machines: [{ machineId: "delphi", sparkdashUnit: "delphi:other" }],
+    };
+    expect(codes(run({ state, config: mapped }).state)).toEqual(["collector_gap"]);
+  });
+
+  it("uses the stored unitId for a gap even if the rule id contains a colon", () => {
+    const ruleId = "gpu:thermal";
+    // Live responses still have to satisfy the rule id contract.
+    expect(parseAlerts(alertsBody([], [activeAlert("delphi", ruleId)]))).toBe("shape_changed");
+    const active = [{ unitId: "delphi", key: `delphi:${ruleId}`, startsAt: T0 }];
+    const gone = run({ state: { ...initialState(), active } });
+    expect(codes(gone.state)).toEqual(["collector_gap"]);
+    expect(gone.events).toEqual([]);
+  });
+
+  it("detects an alert lost while alerts were off only when they return", () => {
+    const first = run({ read: read({ alerts: ok(alertsBody([], [activeAlert()])) }) });
+    const off = run({ state: first.state, read: read({ alerts: ok(alertsBody([], [], false)) }) });
+    expect(off.state.active).toEqual(first.state.active);
+    expect(off.state.held).toEqual([]);
+    const back = run({ state: off.state });
+    expect(codes(back.state)).toEqual(["collector_gap"]);
+    expect(back.events).toEqual([]);
+  });
+
+  it("fires a new occurrence on resume and reports the old one missing without a clear", () => {
+    const first = run({
+      read: read({ alerts: ok(alertsBody([entry({ id: 1, status: "firing" })], [activeAlert()])) }),
+    });
+    const off = run({
+      state: first.state,
+      read: read({ alerts: ok(alertsBody([entry({ id: 1, status: "firing" })], [], false)) }),
+    });
+    expect(off.state.held).toEqual([]);
+    const startsAt = NOW + 30_000;
+    const recent = [entry({ id: 2, status: "firing", startsAt })];
+    const active = [activeAlert("delphi", "thermal", startsAt)];
+    const back = run({
+      state: off.state,
+      now: NOW + 60_000,
+      read: read({ alerts: ok(alertsBody(recent, active)) }),
+    });
+    expect(back.events.map((e) => e.eventKey)).toEqual([
+      `sparkdash:machine.alert_fired:delphi:thermal:${startsAt}`,
+    ]);
+    expect(codes(back.state)).toEqual(["collector_gap"]);
+    expect(back.state.active).toEqual([{ unitId: "delphi", key: "delphi:thermal", startsAt }]);
+  });
+
+  it("detects a missing alert that fired in history processed while alerts were off", () => {
+    const recent = [
+      entry({ id: 1, status: "firing", unitId: "lab-box" }),
+      entry({ id: 2, status: "firing" }),
+    ];
+    const off = run({ read: read({ alerts: ok(alertsBody(recent, [], false)) }) });
+    expect(off.events.map((e) => e.kind)).toEqual(["machine.alert_fired"]);
+    expect(off.state.active).toEqual([{ unitId: "delphi", key: "delphi:thermal", startsAt: T0 }]);
+    expect(off.state.held).toEqual([]);
+    const back = run({ state: off.state, read: read({ alerts: ok(alertsBody(recent)) }) });
+    expect(back.events).toEqual([]);
+    expect(codes(back.state)).toEqual(["collector_gap"]);
+  });
+
+  it("remembers a resolution processed while alerts were off after it leaves history", () => {
+    const first = run({ read: read({ alerts: ok(alertsBody([], [activeAlert()])) }) });
+    const resolved = entry({ id: 1, status: "resolved" });
+    const off = run({
+      state: first.state,
+      read: read({ alerts: ok(alertsBody([resolved], [], false)) }),
+    });
+    expect(off.events.map((e) => e.kind)).toEqual(["machine.alert_cleared"]);
+    expect(off.state.active).toEqual([]);
+    expect(first.state.active).toEqual([{ unitId: "delphi", key: "delphi:thermal", startsAt: T0 }]);
+    // History is contiguous, but no longer includes the resolution.
+    const newer = entry({ id: 2, status: "firing", unitId: "lab-box" });
+    const back = run({ state: off.state, read: read({ alerts: ok(alertsBody([newer])) }) });
+    expect(back.events).toEqual([]);
+    expect(codes(back.state)).toEqual([]);
+  });
+
+  it("tracks only queued occurrences while alerts are off", () => {
+    const recent = [
+      entry({ id: 1, status: "firing" }),
+      entry({ id: 2, status: "firing", startsAt: T0 + 1 }),
+      entry({ id: 3, status: "resolved" }),
+    ];
+    const disabled = read({ alerts: ok(alertsBody(recent, [], false)) });
+    // The first firing is already known from an enabled poll's active set.
+    const first = run({ read: read({ alerts: ok(alertsBody([], [activeAlert()])) }) });
+    const full = run({ state: first.state, read: disabled, queueRoom: 2 });
+    expect(full.state.active).toEqual([
+      { unitId: "delphi", key: "delphi:thermal", startsAt: T0 },
+      { unitId: "delphi", key: "delphi:thermal", startsAt: T0 + 1 },
+    ]);
+    const resumed = run({ state: full.state, read: disabled });
+    expect(resumed.state.active).toEqual([
+      { unitId: "delphi", key: "delphi:thermal", startsAt: T0 + 1 },
+    ]);
+  });
+
   it("turns ids 101 to 300 after cursor 90 into events with collector_gap", () => {
     const first = run({ read: read({ alerts: ok(alertsBody(range(1, 90))) }) });
     const next = run({
@@ -269,7 +464,47 @@ describe("each poll", () => {
     expect(unreachable.state.present.queue_full).toBe("2026-11-24T18:00:00.000Z");
   });
 
-  it("keeps following sparkDash's history through a restart while the queue is full", () => {
+  it.each([0, -1])("keeps a missing cursor and held diagnostics with queueRoom %i", (queueRoom) => {
+    const state = initialState();
+    state.held.push({ code: "collector_gap", since: new Date(T0).toISOString() });
+    const full = run({
+      state,
+      queueRoom,
+      read: read({ alerts: ok(alertsBody(range(2, 3), [activeAlert()])) }),
+    });
+    expect(full.state.cursor).toBeNull();
+    expect(full.state.held).toEqual(state.held);
+    expect(full.state.active).toEqual([]);
+    expect(full.events).toEqual([]);
+  });
+
+  it("defers unmapped entries and a vanished alert until the queue has room", () => {
+    const first = run({ read: read({ alerts: ok(alertsBody([], [activeAlert()])) }) });
+    const unmapped = entry({ id: 1, status: "firing", unitId: "lab-box" });
+    const next = read({ alerts: ok(alertsBody([unmapped])) });
+    const full = run({ state: first.state, read: next, queueRoom: 0 });
+    expect(full.state.cursor).toEqual(first.state.cursor);
+    expect(full.state.active).toEqual(first.state.active);
+    expect(full.state.held).toEqual([]);
+    const resumed = run({ state: full.state, read: next, now: NOW + 30_000 });
+    expect(resumed.state.cursor?.id).toBe(1);
+    expect(resumed.events).toEqual([]);
+    expect(resumed.state.held).toEqual([
+      { code: "collector_gap", since: "2026-11-24T18:00:30.000Z" },
+    ]);
+  });
+
+  it("stops before unmapped entries as soon as the last slot is taken", () => {
+    const recent = [
+      entry({ id: 1, status: "firing" }),
+      entry({ id: 2, status: "firing", unitId: "lab-box" }),
+    ];
+    const full = run({ read: read({ alerts: ok(alertsBody(recent)) }), queueRoom: 1 });
+    expect(full.state.cursor?.id).toBe(1);
+    expect(full.events).toHaveLength(1);
+  });
+
+  it("defers a restart and any history gap until the queue has room", () => {
     const first = run({ read: read({ alerts: ok(alertsBody(range(51, 250))) }) });
     const restarted = run({
       state: first.state,
@@ -277,7 +512,8 @@ describe("each poll", () => {
       queueRoom: 0,
     });
     expect(restarted.events).toEqual([]);
-    expect(codes(restarted.state)).toEqual(["sparkdash_restarted"]);
+    expect(restarted.state.cursor).toEqual(first.state.cursor);
+    expect(restarted.state.held).toEqual([]);
     // sparkDash evicts ids 1 to 4 before the queue has room: a gap, not a silent loss.
     const evicted = run({
       state: restarted.state,
@@ -285,13 +521,16 @@ describe("each poll", () => {
     });
     expect(evicted.events).toHaveLength(200);
     expect(codes(evicted.state)).toEqual(["sparkdash_restarted", "collector_gap"]);
-    // Had nothing been evicted, it would have been contiguous, and the restart is not reported twice.
+    // With the whole history still available, only the restart is reported.
     const kept = run({
       state: restarted.state,
       read: read({ alerts: ok(alertsBody(range(1, 6))) }),
     });
     expect(kept.events).toHaveLength(6);
     expect(codes(kept.state)).toEqual(["sparkdash_restarted"]);
+    const delivered = { ...kept.state, held: [] };
+    const again = run({ state: delivered, read: read({ alerts: ok(alertsBody(range(1, 6))) }) });
+    expect(again.state.held).toEqual([]);
   });
 
   it("reports an empty history that stays empty as nothing new, and a restart only once", () => {

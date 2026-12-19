@@ -55,5 +55,6 @@ Known limits:
 - On its first poll the Collector has no cursor, so it turns everything
   sparkDash holds into events, with no diagnostic. Event Keys make any already
   delivered event a Duplicate.
-- While sparkDash's alerts are off, sparkDash forgets its active alerts by
-  design. `alerts_off` reports that, and no `collector_gap` is added for them.
+- While sparkDash's alerts are off, the Fleet Collector keeps the last active
+  alerts for mapped Machines. When alerts resume, a missing alert with no
+  resolution in history raises `collector_gap`.

@@ -96,7 +96,11 @@ export function applyCheck(
     }
     return { next };
   }
-  const failingSince = previous.failingSince ?? at;
+  // Once fired, the clear must use the same start even if the clock steps back.
+  const failingSince =
+    previous.state === "down"
+      ? (previous.failingSince ?? at)
+      : Math.min(previous.failingSince ?? at, at);
   const failures = previous.failures + 1;
   const kept = { state: previous.state, lastSuccessAt: previous.lastSuccessAt };
   if (failures >= 2 && previous.state !== "down") {
