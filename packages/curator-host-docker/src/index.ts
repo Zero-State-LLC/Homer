@@ -31,6 +31,7 @@ export {
 export { PROBE_SCRIPT, PROXY_PORT, PROXY_SCRIPT } from "./proxy.js";
 export { holdsSecret, lineDistance, listTreeChanges, readAcceptedFile } from "./tree.js";
 export {
+  OPENHANDS_CANDIDATE_HARNESS_PROVIDERS,
   runOpenHandsQualificationDryRun,
   type OpenHandsHostEvidence,
   type OpenHandsObserver,

@@ -116,9 +116,10 @@ Status: Proposed amendment — awaiting Danny's explicit acceptance and WSL2 Doc
 | `openhands` | `openhands acp` | `anthropic`, `openai`, `cloudflare` |
 
 `local` is reserved for a future GPU host with a compatible Host Adapter.
-[`HARNESS_PROVIDERS`](../../packages/curator-runner/src/index.ts) registers
-`openhands` for local dry-run Qualification with the listed providers. The
-current Host Adapter rejects `local`. WSL2 Qualification covers one selected
+`openhands` is not registered in global
+[`HARNESS_PROVIDERS`](../../packages/curator-runner/src/index.ts); local dry-run
+Qualification injects it through `harnessProviders` with the listed providers.
+The current Host Adapter rejects `local`. WSL2 Qualification covers one selected
 Model Provider and model per Curator Profile.
 
 The pinned, version-labeled image must speak ACP protocol version 1 over stdio

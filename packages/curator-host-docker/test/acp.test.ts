@@ -290,6 +290,22 @@ describe("an ACP turn", () => {
     expect((await runAcpTurn(refusal.transport, options())).outcome).toBe("failed");
   });
 
+  test.each(["max_tokens", "max_turn_requests"] as const)(
+    "stopReason %s fails instead of reporting a completed turn",
+    async (stopReason) => {
+      const agent = fakeAgent(
+        standard((prompt, reply) => {
+          reply(chunk("Partial answer"));
+          reply({ jsonrpc: "2.0", id: prompt.id, result: { stopReason } });
+        }),
+      );
+      expect(await runAcpTurn(agent.transport, options())).toEqual({
+        outcome: "failed",
+        report: "Partial answer",
+      });
+    },
+  );
+
   test("an oversized last message gives no report", async () => {
     const agent = fakeAgent(
       standard((prompt, reply) => {
@@ -329,5 +345,19 @@ describe("line splitting", () => {
     );
     feed("x".repeat(5 * 1024 * 1024));
     expect(overflowed).toBe(true);
+  });
+
+  test("an oversized newline-terminated line in one chunk overflows instead of emitting", () => {
+    const lines: string[] = [];
+    let overflowed = false;
+    const feed = lineSplitter(
+      (line) => lines.push(line),
+      () => {
+        overflowed = true;
+      },
+    );
+    feed("x".repeat(5 * 1024 * 1024) + "\nnext\n");
+    expect(overflowed).toBe(true);
+    expect(lines).toEqual([]);
   });
 });

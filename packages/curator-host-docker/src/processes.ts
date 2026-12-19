@@ -8,6 +8,8 @@ export interface ProcessResult {
   readonly code: number;
   readonly stdout: string;
   readonly stderr: string;
+  readonly signal?: NodeJS.Signals | null;
+  readonly timedOut?: boolean;
 }
 
 export interface RunOptions {
@@ -25,6 +27,9 @@ export interface InteractiveProcess {
   /** Resolves with the exit code once the child has exited. */
   readonly exited: Promise<number>;
   kill(): void;
+  readonly stderr?: () => string;
+  readonly signal?: () => NodeJS.Signals | null;
+  readonly timedOut?: () => boolean;
 }
 
 export interface Processes {
@@ -51,6 +56,11 @@ function childEnv(extra: Readonly<Record<string, string>> = {}): Record<string, 
   return { ...env, ...extra };
 }
 
+function appendBounded(current: string, chunk: string): string {
+  const remaining = MAX_CAPTURE_CHARS - current.length;
+  return remaining > 0 ? current + chunk.slice(0, remaining) : current;
+}
+
 /** Real processes, for the host. */
 export const nodeProcesses: Processes = {
   run(command, args, options = {}) {
@@ -60,33 +70,74 @@ export const nodeProcesses: Processes = {
         stdio: ["ignore", "pipe", "pipe"],
         shell: false,
         signal: options.signal,
-        ...(options.timeoutMs === undefined ? {} : { timeout: options.timeoutMs }),
       });
       let stdout = "";
       let stderr = "";
+      let timedOut = false;
+      const timer =
+        options.timeoutMs === undefined
+          ? undefined
+          : setTimeout(() => {
+              timedOut = true;
+              child.kill("SIGKILL");
+            }, options.timeoutMs);
       child.stdout.setEncoding("utf8");
       child.stderr.setEncoding("utf8");
       child.stdout.on("data", (chunk: string) => {
-        if (stdout.length < MAX_CAPTURE_CHARS) stdout += chunk;
+        stdout = appendBounded(stdout, chunk);
       });
       child.stderr.on("data", (chunk: string) => {
-        if (stderr.length < MAX_CAPTURE_CHARS) stderr += chunk;
+        stderr = appendBounded(stderr, chunk);
       });
-      child.on("error", reject);
-      child.on("close", (code) => resolve({ code: code ?? -1, stdout, stderr }));
+      child.on("error", (error) => {
+        if (timer !== undefined) clearTimeout(timer);
+        reject(error);
+      });
+      child.on("close", (code, signal) => {
+        if (timer !== undefined) clearTimeout(timer);
+        resolve({
+          code: code ?? -1,
+          stdout,
+          stderr,
+          ...(signal !== null ? { signal } : {}),
+          ...(timedOut ? { timedOut: true } : {}),
+        });
+      });
     });
   },
 
   start(command, args, options = {}) {
     const child = spawn(command, [...args], {
       env: childEnv(options.env),
-      stdio: ["pipe", "pipe", "ignore"],
+      stdio: ["pipe", "pipe", "pipe"],
       shell: false,
     });
+    let stderr = "";
+    let exitSignal: NodeJS.Signals | null = null;
+    let timedOut = false;
+    const timer =
+      options.timeoutMs === undefined
+        ? undefined
+        : setTimeout(() => {
+            timedOut = true;
+            child.kill("SIGKILL");
+          }, options.timeoutMs);
     child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk: string) => {
+      stderr = appendBounded(stderr, chunk);
+    });
+    child.stderr.on("error", () => undefined);
     const exited = new Promise<number>((resolve) => {
-      child.on("error", () => resolve(-1));
-      child.on("close", (code) => resolve(code ?? -1));
+      child.on("error", () => {
+        if (timer !== undefined) clearTimeout(timer);
+        resolve(-1);
+      });
+      child.on("close", (code, signal) => {
+        if (timer !== undefined) clearTimeout(timer);
+        exitSignal = signal;
+        resolve(code ?? -1);
+      });
     });
     // A closed pipe surfaces as an error event; the exit code already reports the failure.
     child.stdin.on("error", () => undefined);
@@ -100,8 +151,12 @@ export const nodeProcesses: Processes = {
       onStdout: (listener) => child.stdout.on("data", listener),
       exited,
       kill: () => {
+        if (timer !== undefined) clearTimeout(timer);
         child.kill("SIGKILL");
       },
+      stderr: () => stderr,
+      signal: () => exitSignal,
+      timedOut: () => timedOut,
     };
   },
 };

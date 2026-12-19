@@ -15,7 +15,6 @@ import {
   type GatheredFlag,
   type HostAdapter,
   type HostDescription,
-  type HarnessId,
   type PublishRequest,
   type PublishedRun,
   type PullRequest,
@@ -117,31 +116,62 @@ describe("compatibility", () => {
     ]);
   });
 
-  const openhands: HarnessId = "openhands";
+  test("openhands is not globally registered in HARNESS_PROVIDERS before acceptance", () => {
+    const candidate = {
+      ...profile,
+      harness: "openhands",
+      harnessVersion: "1.0.0",
+      provider: "openai" as const,
+    };
+    const openHandsHost = {
+      ...host,
+      harnesses: { openhands: "1.0.0" },
+      credentials: ["OPENAI_API_KEY"],
+    };
+    expect(unmetNeeds(candidate, openHandsHost)).toEqual([
+      { need: "harness_unknown", harness: "openhands" },
+    ]);
+  });
+
+  const openhands = "openhands";
   const openHandsHost = { ...host, harnesses: { openhands: "1.0.0" } };
+  const candidateHarnessProviders = { openhands: ["anthropic", "openai", "cloudflare"] as const };
 
   test.each(["anthropic", "openai", "cloudflare"] as const)(
-    "OpenHands supports %s with its credential",
+    "OpenHands supports %s with its credential when explicitly injected",
     (provider) => {
       const candidate = { ...profile, harness: openhands, harnessVersion: "1.0.0", provider };
       const credential = PROVIDERS[provider].credential ?? "";
-      expect(unmetNeeds(candidate, { ...openHandsHost, credentials: [credential] })).toEqual([]);
-      expect(unmetNeeds(candidate, { ...openHandsHost, credentials: [] })).toEqual([
-        { need: "credential", name: credential },
-      ]);
+      expect(
+        unmetNeeds(
+          candidate,
+          { ...openHandsHost, credentials: [credential] },
+          candidateHarnessProviders,
+        ),
+      ).toEqual([]);
+      expect(
+        unmetNeeds(candidate, { ...openHandsHost, credentials: [] }, candidateHarnessProviders),
+      ).toEqual([{ need: "credential", name: credential }]);
     },
   );
 
-  test.each(["local", "xai"] as const)("OpenHands rejects %s", (provider) => {
-    const candidate = { ...profile, harness: openhands, harnessVersion: "1.0.0", provider };
-    expect(
-      unmetNeeds(candidate, {
-        ...openHandsHost,
-        credentials: ["XAI_API_KEY"],
-        localEndpoints: [{ url: "http://127.0.0.1:8080", models: [profile.model] }],
-      }),
-    ).toEqual([{ need: "provider_unsupported", harness: "openhands", provider }]);
-  });
+  test.each(["local", "xai"] as const)(
+    "OpenHands rejects %s even when explicitly injected",
+    (provider) => {
+      const candidate = { ...profile, harness: openhands, harnessVersion: "1.0.0", provider };
+      expect(
+        unmetNeeds(
+          candidate,
+          {
+            ...openHandsHost,
+            credentials: ["XAI_API_KEY"],
+            localEndpoints: [{ url: "http://127.0.0.1:8080", models: [profile.model] }],
+          },
+          candidateHarnessProviders,
+        ),
+      ).toEqual([{ need: "provider_unsupported", harness: "openhands", provider }]);
+    },
+  );
 
   test("a local model needs a loopback endpoint serving that model", () => {
     const local = { ...profile, provider: "local" as const, model: "nim/nemotron" };

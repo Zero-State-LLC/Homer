@@ -43,7 +43,7 @@ export const PROVIDERS: Readonly<Record<ProviderId, ProviderSpec>> = {
   xai: { id: "xai", egressHosts: ["api.x.ai"], credential: "XAI_API_KEY", local: false },
 };
 
-export type HarnessId = "claude-code" | "codex" | "hermes" | "grok-build" | "openhands";
+export type HarnessId = "claude-code" | "codex" | "hermes" | "grok-build";
 
 /** Which providers each harness can use, from the spec's harness catalog. */
 export const HARNESS_PROVIDERS: Readonly<
@@ -53,7 +53,6 @@ export const HARNESS_PROVIDERS: Readonly<
   codex: ["openai", "local", "cloudflare"],
   hermes: ["local", "cloudflare", "openai", "anthropic"],
   "grok-build": ["xai"],
-  openhands: ["anthropic", "openai", "cloudflare"],
 };
 
 export interface CuratorProfile {
@@ -507,6 +506,8 @@ export interface SessionResult {
   readonly outcome: SessionOutcome;
   /** The agent's final reply, untrusted, or null if there was none. */
   readonly report: string | null;
+  /** True when the container exited with code 137 before the host stopped it. */
+  readonly oomKilled?: boolean;
 }
 
 export interface SessionSpec {

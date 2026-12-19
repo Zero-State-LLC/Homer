@@ -22,6 +22,7 @@ import {
   DockerHostAdapter,
   HARNESS_VERSION_LABEL,
   nodeProcesses,
+  OPENHANDS_CANDIDATE_HARNESS_PROVIDERS,
   PROXY_PORT,
   PROXY_SCRIPT,
   runOpenHandsQualificationDryRun,
@@ -64,6 +65,11 @@ function proxyRefusals(): number[] {
   const connect = vi.fn();
   const upstream = vi.fn();
   const socket = {
+    destroyed: false,
+    writable: true,
+    setTimeout: vi.fn(),
+    destroy: vi.fn(),
+    on: vi.fn(),
     end(response: string) {
       codes.push(Number(response.split(" ")[1]));
     },
@@ -79,6 +85,8 @@ function proxyRefusals(): number[] {
       },
     );
     return {
+      headersTimeout: 0,
+      requestTimeout: 0,
       on(event: string, handler: typeof connect) {
         if (event === "connect") connect.mockImplementation(handler);
       },
@@ -87,7 +95,11 @@ function proxyRefusals(): number[] {
   });
   runInNewContext(PROXY_SCRIPT.replace(/^import .*;$/gm, ""), {
     http: { createServer },
-    net: { connect: upstream },
+    net: {
+      connect: upstream,
+      isIP: (host: string) => (/^\d+\.\d+\.\d+\.\d+$/.test(host) ? 4 : host.includes(":") ? 6 : 0),
+    },
+    dns: { lookup: () => Promise.resolve([{ address: "104.16.123.96", family: 4 }]) },
     process: { argv: ["node", "proxy.mjs", "127.0.0.1", "3128", "api.cloudflare.com"] },
   });
   connect({ url: "other.example:443" }, socket);
@@ -165,24 +177,55 @@ async function fixture(options: DoubleOptions = {}) {
       if (command === "network" && action === "rm" && !options.leftoverNetwork) {
         networks.delete(args.at(-1) ?? "");
       }
-      if (command === "ps")
+      if (command === "ps") {
+        const filter = args[args.indexOf("--filter") + 1] ?? "";
         return ok(
           [...containers]
             .filter((name) => {
-              const filter = args.at(-1) ?? "";
+              if (filter === "label=homer.curator.run") return true;
               return filter.startsWith("name=")
                 ? filter === `name=^${name}$`
                 : filter.endsWith(name.replace(/-\w+$/, ""));
             })
+            .map((name) =>
+              args.includes("--format") ? `${name}\t${name.replace(/-\w+$/, "")}` : name,
+            )
             .join("\n"),
         );
+      }
       if (command === "network" && action === "ls") {
-        const filter = args[args.indexOf("--filter") + 1] ?? "";
+        const filterIndex = args.indexOf("--filter");
+        const filter = filterIndex === -1 ? "" : (args[filterIndex + 1] ?? "");
+        if (filter === "") return ok([...networks.keys()].join("\n"));
+        if (filter.startsWith("name=")) {
+          const expectedName = filter.slice("name=^".length, -1);
+          return ok([...networks.keys()].filter((name) => name === expectedName).join("\n"));
+        }
         const expectedLabel = filter.startsWith("label=") ? filter.slice("label=".length) : "";
         return ok(
           [...networks.entries()]
-            .filter(([, labels]) => expectedLabel !== "" && labels.has(expectedLabel))
+            .filter(
+              ([, labels]) =>
+                expectedLabel !== "" &&
+                (expectedLabel === "homer.curator.run"
+                  ? [...labels].some((l) => l.startsWith("homer.curator.run="))
+                  : labels.has(expectedLabel)),
+            )
             .map(([name]) => name)
+            .join("\n"),
+        );
+      }
+      if (command === "network" && action === "inspect") {
+        const format = args[args.indexOf("--format") + 1] ?? "";
+        if (format.includes("IPAM")) return ok("");
+        return ok(
+          [...networks.entries()]
+            .map(([name, labels]) => {
+              const runLabel = [...labels]
+                .find((l) => l.startsWith("homer.curator.run="))
+                ?.slice("homer.curator.run=".length);
+              return `${name}\t${runLabel ?? ""}`;
+            })
             .join("\n"),
         );
       }
@@ -544,6 +587,7 @@ describe("OpenHands Qualification (mode: ci-double)", () => {
         host,
         inputs: { gather: () => Promise.resolve(request.positive.inputs) },
         validator: request.validator,
+        harnessProviders: OPENHANDS_CANDIDATE_HARNESS_PROVIDERS,
       },
       { date: "2026-12-11", runId: "ci-double", profile: request.profile },
     );
@@ -609,6 +653,75 @@ describe("OpenHands Qualification (mode: ci-double)", () => {
 
   test("plain HTTP, unlisted HTTPS host and alternate port each return 403", () => {
     expect(proxyRefusals()).toEqual([403, 403, 403]);
+  });
+
+  test.each([
+    ["IMDS IPv4", [{ address: "169.254.169.254", family: 4 }]],
+    ["loopback IPv4", [{ address: "127.0.0.1", family: 4 }]],
+    ["RFC1918 10/8", [{ address: "10.0.0.1", family: 4 }]],
+    ["RFC1918 172.16/12", [{ address: "172.16.0.5", family: 4 }]],
+    ["RFC1918 192.168/16", [{ address: "192.168.1.1", family: 4 }]],
+    ["CGNAT 100.64/10", [{ address: "100.64.0.1", family: 4 }]],
+    ["loopback IPv6", [{ address: "::1", family: 6 }]],
+    ["ULA IPv6", [{ address: "fc00::1", family: 6 }]],
+    ["link-local IPv6", [{ address: "fe80::1", family: 6 }]],
+    ["IPv4-mapped IMDS", [{ address: "::ffff:169.254.169.254", family: 6 }]],
+    [
+      "mixed public and IMDS",
+      [
+        { address: "104.16.123.96", family: 4 },
+        { address: "169.254.169.254", family: 4 },
+      ],
+    ],
+  ])("proxy refuses CONNECT resolving to %s", async (_name, answers) => {
+    const codes: number[] = [];
+    const fakeUpstream = {
+      once: vi.fn(),
+      on: vi.fn(),
+      setTimeout: vi.fn(),
+      destroy: vi.fn(),
+      pipe: vi.fn(),
+      write: vi.fn(),
+    };
+    const upstream = vi.fn(() => fakeUpstream);
+    let onConnect: (req: unknown, sock: unknown, head: Uint8Array) => void = () => undefined;
+    const socket = {
+      destroyed: false,
+      writable: true,
+      setTimeout: vi.fn(),
+      destroy: vi.fn(),
+      on: vi.fn(),
+      write: vi.fn(),
+      end(response: string) {
+        codes.push(Number(response.split(" ")[1]));
+      },
+    };
+    const server = {
+      headersTimeout: 0,
+      requestTimeout: 0,
+      on(event: string, handler: typeof onConnect) {
+        if (event === "connect") onConnect = handler;
+      },
+      listen: vi.fn(),
+    };
+    runInNewContext(PROXY_SCRIPT.replace(/^import .*;$/gm, ""), {
+      http: { createServer: () => server },
+      net: {
+        connect: upstream,
+        isIP: (host: string) => {
+          if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) return 4;
+          if (host.includes(":")) return 6;
+          return 0;
+        },
+      },
+      dns: { lookup: () => Promise.resolve(answers) },
+      process: { argv: ["node", "proxy.mjs", "127.0.0.1", "3128", "api.cloudflare.com"] },
+      console,
+    });
+    onConnect({ url: "api.cloudflare.com:443" }, socket, new Uint8Array(0));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(upstream).not.toHaveBeenCalled();
+    expect(codes).toEqual([403]);
   });
 
   test("fails closed before ACP when the direct egress probe succeeds", async () => {
@@ -697,6 +810,7 @@ interface ObserverDouble {
     Record<
       | "readonly"
       | "capDrop"
+      | "securityOpt"
       | "pids"
       | "proxyId"
       | "entrypoint"
@@ -733,6 +847,7 @@ function observerDouble(options: ObserverDouble = {}) {
   const {
     readonly = true,
     capDrop = ["ALL"],
+    securityOpt = ["no-new-privileges"],
     pids = 512,
     proxyId: actualProxy = proxyId,
     entrypoint = null,
@@ -762,7 +877,7 @@ function observerDouble(options: ObserverDouble = {}) {
           JSON.stringify([
             readonly,
             capDrop,
-            ["no-new-privileges"],
+            securityOpt,
             pids,
             8e9,
             4e9,
@@ -896,7 +1011,10 @@ describe("OpenHands Docker observer (CI double)", () => {
     ["no devices", { devices: [{}] }],
     ["isolated PID", { pidMode: "host" }],
     ["isolated IPC", { ipcMode: "host" }],
+    ["empty IPC", { ipcMode: "" }],
     ["private IPC", { ipcMode: "shareable" }],
+    ["unconfined seccomp", { securityOpt: ["no-new-privileges", "seccomp=unconfined"] }],
+    ["disabled apparmor", { securityOpt: ["no-new-privileges", "apparmor=unconfined"] }],
     ["non-root group", { user: "1000:0" }],
     ["exact proxy arguments", { proxyArgs: ["/proxy.mjs"] }],
     ["proxy image ID", { proxyId: "sha256:" + "0".repeat(64) }],

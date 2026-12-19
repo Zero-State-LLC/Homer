@@ -216,7 +216,8 @@ export function createOpenHandsDockerObserver(options: ObserverOptions): OpenHan
           root === true &&
           JSON.stringify(caps) === '["ALL"]' &&
           Array.isArray(security) &&
-          security.some(
+          security.length >= 1 &&
+          security.every(
             (option: unknown) =>
               typeof option === "string" && /^no-new-privileges(?:[=:]true)?$/.test(option),
           ) &&
@@ -240,7 +241,7 @@ export function createOpenHandsDockerObserver(options: ObserverOptions): OpenHan
           emptyList(capAdd) &&
           emptyList(devices) &&
           pidMode === "" &&
-          (ipcMode === "" || ipcMode === "private") &&
+          ipcMode === "private" &&
           allowedHost !== undefined &&
           JSON.stringify(tuple(proxyArgs)) ===
             JSON.stringify(["/proxy.mjs", proxyAddress, String(PROXY_PORT), allowedHost])

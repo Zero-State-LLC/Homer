@@ -15,7 +15,7 @@ import { randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, open, readdir, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
-import { lineSplitter, runAcpTurn, type AcpTransport } from "./acp.js";
+import { CANCEL_GRACE_MS, lineSplitter, runAcpTurn, type AcpTransport } from "./acp.js";
 import { nodeProcesses, type Processes } from "./processes.js";
 import { PROBE_EGRESS_OPEN, PROBE_SCRIPT, PROXY_PORT, PROXY_SCRIPT } from "./proxy.js";
 import { listTreeChanges, readAcceptedFile } from "./tree.js";
@@ -101,6 +101,46 @@ interface Run {
   readonly name: string;
   /** Credential values given to this run's container, kept to catch them in its changes. */
   readonly secrets: string[];
+  subnet: string | null;
+  proxyAddress: string | null;
+}
+
+const RESERVED_SUBNETS = new Set<string>();
+const DOCKER_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+const IPV4_CIDR = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/;
+const RUN_SUFFIXES = ["agent", "agent-qual-probe", "probe", "proxy"] as const;
+
+function parseCidrRange(cidr: string): readonly [number, number] | null {
+  const match = IPV4_CIDR.exec(cidr.trim());
+  if (match === null) return null;
+  const octets = [match[1], match[2], match[3], match[4]].map((part) => Number(part));
+  const prefix = Number(match[5]);
+  if (octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255) || prefix < 0 || prefix > 32) {
+    return null;
+  }
+  const value =
+    (((octets[0] ?? 0) << 24) |
+      ((octets[1] ?? 0) << 16) |
+      ((octets[2] ?? 0) << 8) |
+      (octets[3] ?? 0)) >>>
+    0;
+  const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
+  const start = (value & mask) >>> 0;
+  const end = (start | (~mask >>> 0)) >>> 0;
+  return [start, end];
+}
+
+function cidrOverlaps(a: string, b: string): boolean {
+  const ra = parseCidrRange(a);
+  const rb = parseCidrRange(b);
+  if (ra === null || rb === null) return false;
+  return ra[0] <= rb[1] && rb[0] <= ra[1];
+}
+
+function proxyIpForSubnet(subnet: string): string {
+  const match = SUBNET.exec(subnet);
+  if (match === null) throw new TypeError("subnet must be an a.b.c.0/24 range.");
+  return `${match[1]}.${match[2]}.${match[3]}.2`;
 }
 
 const DIGEST = /^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$/;
@@ -168,8 +208,7 @@ async function makeRemovable(dir: string): Promise<void> {
 export class DockerHostAdapter implements HostAdapter {
   private readonly runs = new Map<string, Run>();
   private readonly user: { uid: number; gid: number };
-  private readonly proxyAddress: string;
-  private readonly subnet: string;
+  private readonly configuredSubnet: string | null;
 
   private readonly config: DockerHostConfig;
   private readonly processes: Processes;
@@ -205,10 +244,14 @@ export class DockerHostAdapter implements HostAdapter {
     ]) {
       if (!DIGEST.test(image)) throw new TypeError("Every image must be pinned by digest.");
     }
-    this.subnet = config.subnet ?? "172.31.250.0/24";
-    const match = SUBNET.exec(this.subnet);
-    if (match === null) throw new TypeError("subnet must be an a.b.c.0/24 range.");
-    this.proxyAddress = `${match[1]}.${match[2]}.${match[3]}.2`;
+    if (config.subnet !== undefined) {
+      if (parseCidrRange(config.subnet) === null || SUBNET.exec(config.subnet) === null) {
+        throw new TypeError("subnet must be an a.b.c.0/24 range.");
+      }
+      this.configuredSubnet = config.subnet;
+    } else {
+      this.configuredSubnet = null;
+    }
     const uid = config.user?.uid ?? process.getuid?.();
     const gid = config.user?.gid ?? process.getgid?.();
     if (uid === undefined || gid === undefined) throw new TypeError("user is required.");
@@ -232,6 +275,7 @@ export class DockerHostAdapter implements HostAdapter {
       ["-C", this.config.runnerClone, "-c", "core.hooksPath=/dev/null", ...args],
       this.config.fetch === false
         ? {
+            timeoutMs: 60_000,
             env: {
               GIT_ALLOW_PROTOCOL: "",
               GIT_NO_LAZY_FETCH: "1",
@@ -241,7 +285,7 @@ export class DockerHostAdapter implements HostAdapter {
               GIT_CONFIG_GLOBAL: "/dev/null",
             },
           }
-        : undefined,
+        : { timeoutMs: 60_000 },
     );
     if (result.code !== 0) throw new Error(`git ${args[0] ?? ""} failed`);
     return result.stdout.trim();
@@ -294,7 +338,9 @@ export class DockerHostAdapter implements HostAdapter {
     // Names only: the values are read at session time, never to describe the host.
     const onePassword = Object.keys(this.config.onePassword ?? {});
     if (onePassword.length > 0) {
-      const cli = await this.processes.run("op", ["--version"]).catch(() => null);
+      const cli = await this.processes
+        .run("op", ["--version"], { timeoutMs: 30_000 })
+        .catch(() => null);
       if (cli !== null && cli.code === 0) for (const name of onePassword) credentials.add(name);
     }
     return {
@@ -332,20 +378,25 @@ export class DockerHostAdapter implements HostAdapter {
       const work = join(dir, "work");
       for (const target of [base, work]) {
         await mkdir(target, { mode: 0o700 });
-        const tar = await this.processes.run("tar", [
-          "-x",
-          "--no-same-owner",
-          "-f",
-          archive,
-          "-C",
-          target,
-        ]);
+        const tar = await this.processes.run(
+          "tar",
+          ["-x", "--no-same-owner", "-f", archive, "-C", target],
+          { timeoutMs: 60_000 },
+        );
         if (tar.code !== 0) throw new Error("tar failed");
       }
       await rm(archive);
       await this.hooks.prepareWork?.(work);
       const id = randomBytes(6).toString("hex");
-      this.runs.set(id, { dir, base, work, name: `homer-curator-${id}`, secrets: [] });
+      this.runs.set(id, {
+        dir,
+        base,
+        work,
+        name: `homer-curator-${id}`,
+        secrets: [],
+        subnet: null,
+        proxyAddress: null,
+      });
       return { id, root: WORKSPACE_PATH, inputsRoot: INPUTS_PATH, exportedCommitSha: sha };
     } catch (error) {
       await makeRemovable(dir);
@@ -361,7 +412,9 @@ export class DockerHostAdapter implements HostAdapter {
     const result = await this.processes.run(
       "op",
       ["read", reference],
-      token === undefined ? {} : { env: { OP_SERVICE_ACCOUNT_TOKEN: token } },
+      token === undefined
+        ? { timeoutMs: 30_000 }
+        : { timeoutMs: 30_000, env: { OP_SERVICE_ACCOUNT_TOKEN: token } },
     );
     if (result.code !== 0) throw new Error("1Password read failed");
     return singleLine(result.stdout);
@@ -394,90 +447,205 @@ export class DockerHostAdapter implements HostAdapter {
     return OP_REFERENCE.test(configured) ? this.onePasswordRead(configured) : configured;
   }
 
+  private activeRunNames(): Set<string> {
+    return new Set([...this.runs.values()].map((entry) => entry.name));
+  }
+
+  private async sweepOrphans(): Promise<void> {
+    const active = this.activeRunNames();
+    const containers = await this.docker([
+      "ps",
+      "-a",
+      "--filter",
+      `label=${RUN_LABEL}`,
+      "--format",
+      `{{.ID}}\t{{.Label "${RUN_LABEL}"}}`,
+    ]);
+    if (containers.code === 0) {
+      for (const line of containers.stdout.split(/\r?\n/)) {
+        const [id, runLabel] = line.split("\t");
+        if (id && runLabel && DOCKER_ID.test(id) && !active.has(runLabel)) {
+          await this.docker(["rm", "-f", "--", id]).catch(() => null);
+        }
+      }
+    }
+    const networks = await this.docker(["network", "ls", "-q", "--filter", `label=${RUN_LABEL}`]);
+    if (networks.code === 0) {
+      const ids = networks.stdout
+        .split(/\r?\n/)
+        .map((id) => id.trim())
+        .filter((id) => DOCKER_ID.test(id));
+      if (ids.length > 0) {
+        const inspected = await this.docker([
+          "network",
+          "inspect",
+          "--format",
+          `{{.Id}}\t{{index .Labels "${RUN_LABEL}"}}`,
+          "--",
+          ...ids,
+        ]);
+        if (inspected.code === 0) {
+          for (const line of inspected.stdout.split(/\r?\n/)) {
+            const [id, runLabel] = line.split("\t");
+            if (id && runLabel && DOCKER_ID.test(id) && !active.has(runLabel)) {
+              await this.docker(["network", "rm", "--", id]).catch(() => null);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private async allocateSubnet(): Promise<{ subnet: string; proxyAddress: string }> {
+    const netList = await this.docker(["network", "ls", "-q"]);
+    if (netList.code !== 0) throw new Error("docker network ls failed");
+    const ids = netList.stdout
+      .split(/\r?\n/)
+      .map((id) => id.trim())
+      .filter((id) => DOCKER_ID.test(id));
+    const used: string[] = [...RESERVED_SUBNETS];
+    if (ids.length > 0) {
+      const inspected = await this.docker([
+        "network",
+        "inspect",
+        "--format",
+        "{{range .IPAM.Config}}{{println .Subnet}}{{end}}",
+        "--",
+        ...ids,
+      ]);
+      if (inspected.code !== 0) throw new Error("docker network inspect failed");
+      for (const line of inspected.stdout.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (parseCidrRange(trimmed) !== null) used.push(trimmed);
+      }
+    }
+    if (this.configuredSubnet !== null) {
+      const configured = this.configuredSubnet;
+      if (used.some((cidr) => cidrOverlaps(cidr, configured))) {
+        throw new Error("configured subnet overlaps an existing network");
+      }
+      RESERVED_SUBNETS.add(configured);
+      return {
+        subnet: configured,
+        proxyAddress: proxyIpForSubnet(configured),
+      };
+    }
+    for (let octet = 250; octet >= 1; octet -= 1) {
+      const candidate = `172.31.${octet}.0/24`;
+      if (!used.some((cidr) => cidrOverlaps(cidr, candidate))) {
+        RESERVED_SUBNETS.add(candidate);
+        return { subnet: candidate, proxyAddress: proxyIpForSubnet(candidate) };
+      }
+    }
+    throw new Error("no free subnet available");
+  }
+
+  private async teardownEgress(run: Run): Promise<void> {
+    for (const suffix of ["probe", "proxy"]) {
+      await this.docker(["rm", "-f", `${run.name}-${suffix}`]).catch(() => null);
+    }
+    await this.docker(["network", "rm", `${run.name}-net`]).catch(() => null);
+    if (run.subnet !== null) {
+      RESERVED_SUBNETS.delete(run.subnet);
+      run.subnet = null;
+      run.proxyAddress = null;
+    }
+  }
+
   /** Starts the allowlist proxy and proves, with a probe, that nothing else gets out. */
-  private async openEgress(run: Run, provider: ProviderSpec): Promise<void> {
+  private async openEgress(run: Run, provider: ProviderSpec): Promise<string> {
+    await this.sweepOrphans();
+    const { subnet, proxyAddress } = await this.allocateSubnet();
+    run.subnet = subnet;
+    run.proxyAddress = proxyAddress;
     const { name } = run;
     const label = `${RUN_LABEL}=${name}`;
     const proxyScript = join(run.dir, "proxy.mjs");
     const probeScript = join(run.dir, "probe.mjs");
-    await writeFile(proxyScript, PROXY_SCRIPT, { mode: 0o444 });
-    await writeFile(probeScript, PROBE_SCRIPT, { mode: 0o444 });
-    await chmod(proxyScript, 0o444);
-    await chmod(probeScript, 0o444);
-    const locked = [
-      "--read-only",
-      "--cap-drop",
-      "ALL",
-      "--security-opt",
-      "no-new-privileges",
-      "--user",
-      "65534:65534",
-      "--pids-limit",
-      "64",
-      "--memory",
-      "256m",
-    ];
-    await this.mustDocker([
-      "network",
-      "create",
-      "--internal",
-      "--subnet",
-      this.subnet,
-      "--label",
-      label,
-      `${name}-net`,
-    ]);
-    await this.mustDocker([
-      "create",
-      "--name",
-      `${name}-proxy`,
-      "--label",
-      label,
-      "--network",
-      "bridge",
-      ...locked,
-      "--mount",
-      `type=bind,src=${proxyScript},dst=/proxy.mjs,readonly`,
-      "--entrypoint",
-      "node",
-      this.config.proxyImage,
-      "/proxy.mjs",
-      this.proxyAddress,
-      String(PROXY_PORT),
-      ...provider.egressHosts,
-    ]);
-    await this.mustDocker([
-      "network",
-      "connect",
-      "--ip",
-      this.proxyAddress,
-      `${name}-net`,
-      `${name}-proxy`,
-    ]);
-    await this.mustDocker(["start", `${name}-proxy`]);
-    const probe = await this.docker([
-      "run",
-      "--rm",
-      "--name",
-      `${name}-probe`,
-      "--label",
-      label,
-      "--network",
-      `${name}-net`,
-      "--dns",
-      "127.0.0.1",
-      ...locked,
-      "--mount",
-      `type=bind,src=${probeScript},dst=/probe.mjs,readonly`,
-      this.config.proxyImage,
-      "node",
-      "/probe.mjs",
-      this.proxyAddress,
-      String(PROXY_PORT),
-      this.config.probeTarget ?? "1.1.1.1",
-    ]);
-    if (probe.code === PROBE_EGRESS_OPEN) throw new Error("egress is not limited");
-    if (probe.code !== 0) throw new Error("egress probe failed");
+    try {
+      await writeFile(proxyScript, PROXY_SCRIPT, { mode: 0o444 });
+      await writeFile(probeScript, PROBE_SCRIPT, { mode: 0o444 });
+      await chmod(proxyScript, 0o444);
+      await chmod(probeScript, 0o444);
+      const locked = [
+        "--read-only",
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        "--user",
+        "65534:65534",
+        "--pids-limit",
+        "64",
+        "--memory",
+        "256m",
+      ];
+      await this.mustDocker([
+        "network",
+        "create",
+        "--internal",
+        "--subnet",
+        subnet,
+        "--label",
+        label,
+        `${name}-net`,
+      ]);
+      await this.mustDocker([
+        "create",
+        "--name",
+        `${name}-proxy`,
+        "--label",
+        label,
+        "--network",
+        "bridge",
+        ...locked,
+        "--mount",
+        `type=bind,src=${proxyScript},dst=/proxy.mjs,readonly`,
+        "--entrypoint",
+        "node",
+        this.config.proxyImage,
+        "/proxy.mjs",
+        proxyAddress,
+        String(PROXY_PORT),
+        ...provider.egressHosts,
+      ]);
+      await this.mustDocker([
+        "network",
+        "connect",
+        "--ip",
+        proxyAddress,
+        `${name}-net`,
+        `${name}-proxy`,
+      ]);
+      await this.mustDocker(["start", `${name}-proxy`]);
+      const probe = await this.docker([
+        "run",
+        "--rm",
+        "--name",
+        `${name}-probe`,
+        "--label",
+        label,
+        "--network",
+        `${name}-net`,
+        "--dns",
+        "127.0.0.1",
+        ...locked,
+        "--mount",
+        `type=bind,src=${probeScript},dst=/probe.mjs,readonly`,
+        this.config.proxyImage,
+        "node",
+        "/probe.mjs",
+        proxyAddress,
+        String(PROXY_PORT),
+        this.config.probeTarget ?? "1.1.1.1",
+      ]);
+      if (probe.code === PROBE_EGRESS_OPEN) throw new Error("egress is not limited");
+      if (probe.code !== 0) throw new Error("egress probe failed");
+      return proxyAddress;
+    } catch (error) {
+      await this.teardownEgress(run);
+      throw error;
+    }
   }
 
   async runSession(spec: SessionSpec): Promise<SessionResult> {
@@ -491,19 +659,6 @@ export class DockerHostAdapter implements HostAdapter {
       throw new Error("inputs must be a directory");
     }
 
-    // Plain settings go on the command line. The credential travels only in the docker
-    // client's environment and is named, never valued, on the command line.
-    const settings: Record<string, string> = {
-      HOME: "/tmp",
-      HTTPS_PROXY: `http://${this.proxyAddress}:${PROXY_PORT}`,
-      https_proxy: `http://${this.proxyAddress}:${PROXY_PORT}`,
-      HTTP_PROXY: `http://${this.proxyAddress}:${PROXY_PORT}`,
-      http_proxy: `http://${this.proxyAddress}:${PROXY_PORT}`,
-      NO_PROXY: "",
-      no_proxy: "",
-      CURATOR_PROVIDER: spec.provider.id,
-      CURATOR_MODEL: spec.profile.model,
-    };
     const secrets: Record<string, string> = {};
     const account = spec.provider.id === "cloudflare" ? await this.cloudflareAccountId() : null;
     const baseUrl = providerBaseUrl(spec.provider, account);
@@ -516,7 +671,21 @@ export class DockerHostAdapter implements HostAdapter {
       run.secrets.push(value);
     }
 
-    await this.openEgress(run, spec.provider);
+    const proxyAddress = await this.openEgress(run, spec.provider);
+
+    // Plain settings go on the command line. The credential travels only in the docker
+    // client's environment and is named, never valued, on the command line.
+    const settings: Record<string, string> = {
+      HOME: "/tmp",
+      HTTPS_PROXY: `http://${proxyAddress}:${PROXY_PORT}`,
+      https_proxy: `http://${proxyAddress}:${PROXY_PORT}`,
+      HTTP_PROXY: `http://${proxyAddress}:${PROXY_PORT}`,
+      http_proxy: `http://${proxyAddress}:${PROXY_PORT}`,
+      NO_PROXY: "",
+      no_proxy: "",
+      CURATOR_PROVIDER: spec.provider.id,
+      CURATOR_MODEL: spec.profile.model,
+    };
 
     const agent = `${run.name}-agent`;
     const args = [
@@ -558,7 +727,15 @@ export class DockerHostAdapter implements HostAdapter {
       harness.image,
       ...(spec.profile.harness === "openhands" ? OPENHANDS_COMMAND : harness.command),
     ];
-    const child = this.processes.start("docker", args, { env: secrets });
+    const child = this.processes.start("docker", args, {
+      env: secrets,
+      timeoutMs: spec.maxDurationMs + CANCEL_GRACE_MS + 30_000,
+    });
+    let hostKilled = false;
+    let exitCodeBeforeKill: number | null = null;
+    void child.exited.then((code) => {
+      if (!hostKilled) exitCodeBeforeKill = code;
+    });
     let closeListener: () => void = () => undefined;
     const transport: AcpTransport = {
       send: (line) => child.write(`${line}\n`),
@@ -572,7 +749,7 @@ export class DockerHostAdapter implements HostAdapter {
       container: agent,
       network: `${run.name}-net`,
       proxy: `${run.name}-proxy`,
-      proxyAddress: this.proxyAddress,
+      proxyAddress,
     };
     const { observeLive, observeProxy } = this.hooks;
     let result: SessionResult;
@@ -592,11 +769,18 @@ export class DockerHostAdapter implements HostAdapter {
       // The core checks the folder next, so the agent must be gone first.
       child.endInput();
       await this.docker(["rm", "-f", agent]).catch(() => null);
+      hostKilled = true;
       child.kill();
       await child.exited;
     }
     const left = await this.mustDocker(["ps", "-a", "-q", "--filter", `name=^${agent}$`]);
     if (left !== "") throw new Error("agent container still present");
+    if (child.timedOut?.() === true) {
+      return { outcome: "timed_out", report: result.report };
+    }
+    if (exitCodeBeforeKill === 137 && result.outcome === "failed") {
+      return { ...result, oomKilled: true };
+    }
     return result;
   }
 
@@ -613,7 +797,7 @@ export class DockerHostAdapter implements HostAdapter {
   async cleanup(workspace: WorkspaceHandle): Promise<void> {
     const run = this.runs.get(workspace.id);
     if (run === undefined) return;
-    for (const suffix of ["agent", "agent-qual-probe", "probe", "proxy"]) {
+    for (const suffix of RUN_SUFFIXES) {
       await this.docker(["rm", "-f", `${run.name}-${suffix}`]).catch(() => null);
     }
     await this.docker(["network", "rm", `${run.name}-net`]).catch(() => null);
@@ -624,6 +808,11 @@ export class DockerHostAdapter implements HostAdapter {
       "--filter",
       `label=${RUN_LABEL}=${run.name}`,
     ]);
+    const namedContainers = await Promise.all(
+      RUN_SUFFIXES.map((suffix) =>
+        this.docker(["ps", "-a", "-q", "--filter", `name=^${run.name}-${suffix}$`]),
+      ),
+    );
     const network = await this.docker([
       "network",
       "ls",
@@ -631,14 +820,29 @@ export class DockerHostAdapter implements HostAdapter {
       "--filter",
       `label=${RUN_LABEL}=${run.name}`,
     ]);
+    const namedNetwork = await this.docker([
+      "network",
+      "ls",
+      "-q",
+      "--filter",
+      `name=^${run.name}-net$`,
+    ]);
+    if (run.subnet !== null) {
+      RESERVED_SUBNETS.delete(run.subnet);
+      run.subnet = null;
+      run.proxyAddress = null;
+    }
     await makeRemovable(run.dir);
     await rm(run.dir, { recursive: true, force: true });
     this.runs.delete(workspace.id);
     if (
       leftover.code !== 0 ||
       leftover.stdout.trim() !== "" ||
+      namedContainers.some((check) => check.code !== 0 || check.stdout.trim() !== "") ||
       network.code !== 0 ||
-      network.stdout.trim() !== ""
+      network.stdout.trim() !== "" ||
+      namedNetwork.code !== 0 ||
+      namedNetwork.stdout.trim() !== ""
     ) {
       throw new Error("run containers or network left behind");
     }

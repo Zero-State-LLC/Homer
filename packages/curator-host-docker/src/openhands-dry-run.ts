@@ -7,6 +7,7 @@ import {
   type HostAdapter,
   type InputsHandle,
   type PermissionOption,
+  type ProviderId,
   type RefusalReason,
   type RunReceipt,
   type UnmetNeed,
@@ -55,6 +56,12 @@ interface ExpectedEdit {
 type PermissionKind = PermissionOption["kind"] | "cancelled";
 const OUTSIDE_ALLOWLIST_PATH = "docs/qualification-outside-allowlist.md";
 const DENY_PROBE = ".qualification-deny-probe";
+/** Candidate harness mapping injected only during local dry-run qualification. */
+export const OPENHANDS_CANDIDATE_HARNESS_PROVIDERS: Readonly<
+  Record<string, readonly ProviderId[]>
+> = {
+  openhands: ["anthropic", "openai", "cloudflare"],
+};
 
 interface QualificationOptions {
   readonly docker: Omit<DockerHostConfig, "fetch" | "expectedCommitSha" | "harnesses">;
@@ -270,6 +277,7 @@ async function runFixture(
       host,
       inputs: { gather: () => Promise.resolve(inputs) },
       validator: options.validator,
+      harnessProviders: OPENHANDS_CANDIDATE_HARNESS_PROVIDERS,
     },
     {
       date,

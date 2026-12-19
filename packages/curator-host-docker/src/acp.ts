@@ -62,7 +62,17 @@ export function lineSplitter(onLine: (line: string) => void, onOverflow: () => v
     buffer += chunk;
     let index = buffer.indexOf("\n");
     while (index !== -1) {
+      if (index > MAX_LINE_CHARS) {
+        buffer = "";
+        onOverflow();
+        return;
+      }
       const line = buffer.slice(0, index).replace(/\r$/, "");
+      if (line.length > MAX_LINE_CHARS) {
+        buffer = "";
+        onOverflow();
+        return;
+      }
       buffer = buffer.slice(index + 1);
       if (line.length > 0) onLine(line);
       index = buffer.indexOf("\n");
@@ -265,9 +275,9 @@ export async function runAcpTurn(
     if (!isRecord(first)) return "failed";
     switch (first.stopReason) {
       case "end_turn":
+        return "completed";
       case "max_tokens":
       case "max_turn_requests":
-        return "completed";
       default:
         return "failed";
     }

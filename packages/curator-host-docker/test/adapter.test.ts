@@ -421,4 +421,216 @@ describe("the Docker host adapter", () => {
       "Rules.\n\nThe repository copy is /workspace. The inputs, read-only, are in /inputs.\nFlags:\n- a\n- b",
     );
   });
+
+  test("allocates a free subnet when 172.31.250.0/24 is occupied and sweeps orphan run resources", async () => {
+    const dirs = await folders();
+    const calls: { command: string; args: readonly string[]; timeoutMs?: number | undefined }[] =
+      [];
+    const processes: Processes = {
+      async run(command, args, runOptions: RunOptions = {}): Promise<ProcessResult> {
+        calls.push({ command, args, timeoutMs: runOptions.timeoutMs });
+        const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
+        if (command === "git" && args.includes("rev-parse")) return ok("b".repeat(40) + "\n");
+        if (command === "git" && args.includes("archive")) {
+          await writeFile(args[args.indexOf("-o") + 1] ?? "", "tar");
+          return ok();
+        }
+        if (command === "tar") {
+          await writeFile(join(args[args.indexOf("-C") + 1] ?? "", "CONTEXT.md"), "# Glossary\n");
+          return ok();
+        }
+        if (command === "docker" && args[0] === "ps" && args.includes("label=homer.curator.run")) {
+          return ok("stale-ctr\thomer-curator-stale\n");
+        }
+        if (
+          command === "docker" &&
+          args[0] === "network" &&
+          args[1] === "ls" &&
+          args.includes("label=homer.curator.run")
+        ) {
+          return ok("stale-net\n");
+        }
+        if (command === "docker" && args[0] === "network" && args[1] === "ls") {
+          return ok(args.includes("--filter") ? "" : "existing-net\n");
+        }
+        if (command === "docker" && args[0] === "network" && args[1] === "inspect") {
+          const fmt = args[args.indexOf("--format") + 1] ?? "";
+          if (fmt.includes("IPAM")) return ok("172.31.250.0/24\n");
+          return ok("stale-net\thomer-curator-stale\n");
+        }
+        return ok();
+      },
+      start(command, args, runOptions: RunOptions = {}): InteractiveProcess {
+        calls.push({ command, args, timeoutMs: runOptions.timeoutMs });
+        let stdout: (chunk: string) => void = () => undefined;
+        let exit: (code: number) => void = () => undefined;
+        const exited = new Promise<number>((resolve) => {
+          exit = resolve;
+        });
+        const send = (body: unknown) => queueMicrotask(() => stdout(JSON.stringify(body) + "\n"));
+        return {
+          write(chunk) {
+            const message = JSON.parse(chunk) as { id?: number; method?: string };
+            if (message.method === "initialize") {
+              send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: 1 } });
+            } else if (message.method === "session/new") {
+              send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "s1" } });
+            } else if (message.method === "session/prompt") {
+              send({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } });
+            }
+          },
+          endInput: () => undefined,
+          onStdout(listener) {
+            stdout = listener;
+          },
+          exited,
+          kill: () => exit(137),
+        };
+      },
+    };
+    const adapter = new DockerHostAdapter(config(dirs), processes);
+    const workspace = await adapter.exportTree();
+    const spec: SessionSpec = {
+      workspace,
+      inputs: { hostPath: dirs.inputs, flags: [] },
+      profile,
+      provider: PROVIDERS.cloudflare,
+      instructions: CURATOR_INSTRUCTIONS,
+      maxDurationMs: 60_000,
+      decide: () => ({ outcome: { outcome: "cancelled" } }),
+    };
+    await adapter.runSession(spec);
+    const netCreate = calls.find(
+      (c) => c.command === "docker" && c.args[0] === "network" && c.args[1] === "create",
+    );
+    expect(netCreate?.args).toContain("172.31.249.0/24");
+    const proxyCreate = calls.find((c) => c.command === "docker" && c.args[0] === "create");
+    expect(proxyCreate?.args.slice(-3)).toEqual(["172.31.249.2", "3128", "api.cloudflare.com"]);
+    expect(
+      calls.some(
+        (c) => c.command === "docker" && c.args[0] === "rm" && c.args.includes("stale-ctr"),
+      ),
+    ).toBe(true);
+    expect(
+      calls.some(
+        (c) =>
+          c.command === "docker" &&
+          c.args[0] === "network" &&
+          c.args[1] === "rm" &&
+          c.args.includes("stale-net"),
+      ),
+    ).toBe(true);
+    const gitCalls = calls.filter((c) => c.command === "git");
+    expect(gitCalls.every((c) => (c.timeoutMs ?? 0) > 0)).toBe(true);
+    const tarCall = calls.find((c) => c.command === "tar");
+    expect((tarCall?.timeoutMs ?? 0) > 0).toBe(true);
+    const startCall = calls.find(
+      (c) => c.command === "docker" && c.args[0] === "run" && c.args.includes("-i"),
+    );
+    expect((startCall?.timeoutMs ?? 0) > spec.maxDurationMs).toBe(true);
+    await adapter.cleanup(workspace);
+  });
+
+  test("cleanup checks exact container and network names even without labels", async () => {
+    const dirs = await folders();
+    const processes: Processes = {
+      async run(command, args): Promise<ProcessResult> {
+        const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
+        if (command === "git" && args.includes("rev-parse")) return ok("b".repeat(40) + "\n");
+        if (command === "git" && args.includes("archive")) {
+          await writeFile(args[args.indexOf("-o") + 1] ?? "", "tar");
+          return ok();
+        }
+        if (command === "tar") {
+          await writeFile(join(args[args.indexOf("-C") + 1] ?? "", "CONTEXT.md"), "# Glossary\n");
+          return ok();
+        }
+        if (command === "docker" && args[0] === "ps") {
+          const filter = args[args.indexOf("--filter") + 1] ?? "";
+          if (filter.startsWith("name=") && filter.endsWith("-agent$")) return ok("unnamed-ctr\n");
+        }
+        return ok();
+      },
+      start: () => {
+        throw new Error("unused");
+      },
+    };
+    const adapter = new DockerHostAdapter(config(dirs), processes);
+    const workspace = await adapter.exportTree();
+    await expect(adapter.cleanup(workspace)).rejects.toThrow("left behind");
+  });
+
+  test("reports oomKilled when the agent exits 137 before host kill", async () => {
+    const dirs = await folders();
+    const processes: Processes = {
+      async run(command, args): Promise<ProcessResult> {
+        const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
+        if (command === "git" && args.includes("rev-parse")) return ok("b".repeat(40) + "\n");
+        if (command === "git" && args.includes("archive")) {
+          await writeFile(args[args.indexOf("-o") + 1] ?? "", "tar");
+          return ok();
+        }
+        if (command === "tar") {
+          await writeFile(join(args[args.indexOf("-C") + 1] ?? "", "CONTEXT.md"), "# Glossary\n");
+          return ok();
+        }
+        return ok();
+      },
+      start(): InteractiveProcess {
+        let exit: (code: number) => void = () => undefined;
+        const exited = new Promise<number>((resolve) => {
+          exit = resolve;
+        });
+        return {
+          write: () => queueMicrotask(() => exit(137)),
+          endInput: () => undefined,
+          onStdout: () => undefined,
+          exited,
+          kill: () => exit(137),
+        };
+      },
+    };
+    const adapter = new DockerHostAdapter(config(dirs), processes);
+    const workspace = await adapter.exportTree();
+    const result = await adapter.runSession({
+      workspace,
+      inputs: { hostPath: dirs.inputs, flags: [] },
+      profile,
+      provider: PROVIDERS.cloudflare,
+      instructions: CURATOR_INSTRUCTIONS,
+      maxDurationMs: 60_000,
+      decide: () => ({ outcome: { outcome: "cancelled" } }),
+    });
+    expect(result).toEqual({ outcome: "failed", report: null, oomKilled: true });
+    await adapter.cleanup(workspace);
+  });
+
+  test("rolls back network and proxy when egress probe fails", async () => {
+    const dirs = await folders();
+    const fake = fakeProcesses({ probe: 2 });
+    const adapter = new DockerHostAdapter(config(dirs), fake.processes);
+    const workspace = await adapter.exportTree();
+    await expect(
+      adapter.runSession({
+        workspace,
+        inputs: { hostPath: dirs.inputs, flags: [] },
+        profile,
+        provider: PROVIDERS.cloudflare,
+        instructions: CURATOR_INSTRUCTIONS,
+        maxDurationMs: 60_000,
+        decide: () => ({ outcome: { outcome: "cancelled" } }),
+      }),
+    ).rejects.toThrow("egress is not limited");
+    const probeIdx = fake.calls.findIndex((c) => c.args.includes("/probe.mjs"));
+    const afterProbe = fake.calls.slice(probeIdx + 1);
+    expect(afterProbe.some((c) => c.args[0] === "rm" && c.args.at(-1)?.endsWith("-proxy"))).toBe(
+      true,
+    );
+    expect(
+      afterProbe.some(
+        (c) => c.args[0] === "network" && c.args[1] === "rm" && c.args.at(-1)?.endsWith("-net"),
+      ),
+    ).toBe(true);
+    await adapter.cleanup(workspace);
+  });
 });
