@@ -19,6 +19,22 @@ import {
   repositoryRoot,
 } from "./check-versions.mjs";
 
+function codeFences() {
+  let open = null;
+  return (line) => {
+    const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (!open) {
+      if (!m || (m[1][0] === "`" && m[2].includes("`"))) return false;
+      open = { char: m[1][0], length: m[1].length };
+      return true;
+    }
+    if (m && m[1][0] === open.char && m[1].length >= open.length && m[2].trim() === "") {
+      open = null;
+    }
+    return true;
+  };
+}
+
 /** The section's body for `which` (a tag, a version, or "Unreleased"), or throws. */
 export function releaseNotes(text, which) {
   const unreleased = which === "Unreleased";
@@ -26,7 +42,13 @@ export function releaseNotes(text, which) {
   if (!unreleased && !SEMVER.test(version)) {
     throw new Error(`"${which}" is not a release tag such as v0.1.0, or "Unreleased"`);
   }
-  const section = parseChangelog(text).find((s) =>
+  // The shared CHANGELOG parser treats every closing bracket as a delimiter.
+  // Temporarily protect escaped closing brackets so it can identify their definitions.
+  let escapedClose = "\u0000";
+  while (text.includes(escapedClose + "\u0001")) escapedClose += "\u0002";
+  escapedClose += "\u0001";
+  const protectedText = text.replace(/\\[\\\]]/g, (pair) => (pair === "\\]" ? escapedClose : pair));
+  const section = parseChangelog(protectedText).find((s) =>
     unreleased ? s.kind === "unreleased" : s.kind === "release" && s.version === version,
   );
   if (!section) {
@@ -41,13 +63,20 @@ export function releaseNotes(text, which) {
   // Keep the definitions this section's reference links use, so the notes
   // stand alone. An unused definition would render as nothing, so a label
   // that only looks like a reference does no harm.
-  const definitions = linkDefinitions(text);
+  const definitions = linkDefinitions(protectedText);
   const used = new Set();
-  for (const m of body.matchAll(/\[([^\]]+)\](?:\[([^\]]*)\])?/g)) {
-    used.add(linkLabel(m[2] ? m[2] : m[1]));
+  const isCode = codeFences();
+  const reference =
+    /(?<!\\)(?:\\\\)*\[((?:[^[\]\\\r\n]|\\[^\r\n])+)\](?:\[((?:[^[\]\\\r\n]|\\[^\r\n])*)\])?/g;
+  for (const line of body.split("\n")) {
+    if (isCode(line)) continue;
+    for (const [, text, label] of line.matchAll(reference)) {
+      used.add(linkLabel(label || text));
+    }
   }
   const kept = [...definitions].filter(([label]) => used.has(label)).map(([, line]) => line);
-  return kept.length > 0 ? `${body}\n\n${kept.join("\n")}\n` : `${body}\n`;
+  const notes = kept.length > 0 ? `${body}\n\n${kept.join("\n")}\n` : `${body}\n`;
+  return notes.replaceAll(escapedClose, "\\]");
 }
 
 function isMain() {
