@@ -1,13 +1,19 @@
 import { expect, it, vi } from "vitest";
-import { comparisonDigest, digest } from "../src/canonical.js";
+import type { ActivityEvent } from "@zs-home/shared-contracts";
+import { canonicalJson, comparisonDigest, digest, snapshot } from "../src/canonical.js";
 import { openEventLedger, type LedgerRpc } from "../src/client.js";
 import { assertHistory, verifyHistory } from "../src/history.js";
 import type { EventLedgerObject } from "../src/ledger-object.js";
 import {
   EventLedgerIntegrityError,
   EventLedgerStorageError,
+  type AppendOutcome,
+  type Correction,
+  type EventLedger,
   type LedgerEntry,
 } from "../src/types.js";
+import { correctionTargetErrors, validateCorrection, validateEvent } from "../src/validation.js";
+import { describeEventLedgerClientContract } from "./client-contract.js";
 import { event } from "./fixture.js";
 
 function client(rpc: Partial<LedgerRpc>) {
@@ -180,3 +186,273 @@ it.each([
   expect(verifyHistory(history, head)).toEqual({ ok: false, failure });
   expect(() => assertHistory(history, head)).toThrow(EventLedgerIntegrityError);
 });
+
+it("normalizes uppercase and mixed-case head entry digests to lowercase", async () => {
+  const upperHead = { sequence: second.sequence, entryDigest: second.entryDigest.toUpperCase() };
+  const mixedHead = {
+    sequence: second.sequence,
+    entryDigest: second.entryDigest.slice(0, 32).toUpperCase() + second.entryDigest.slice(32),
+  };
+  const upper = mockLedger(upperHead, [first], [second]);
+  await expect(upper.ledger.head()).resolves.toEqual(head);
+  await expect(upper.ledger.readHistory()).resolves.toEqual([first, second]);
+
+  const mixed = mockLedger(mixedHead, [first, second]);
+  await expect(mixed.ledger.head()).resolves.toEqual(head);
+  await expect(mixed.ledger.readHistory()).resolves.toEqual([first, second]);
+});
+
+it("guards throwing and accessor sequence properties in page entries, slots, head, and verifyHistory", async () => {
+  const throwingEntry = Object.defineProperty({ ...second }, "sequence", {
+    enumerable: true,
+    configurable: true,
+    get() {
+      throw new Error("boom");
+    },
+  });
+  await expect(mockLedger(head, [first, throwingEntry]).ledger.readHistory()).rejects.toMatchObject(
+    {
+      name: "EventLedgerIntegrityError",
+      failure: { sequence: 2, reason: "invalid_payload" },
+    },
+  );
+  expect(verifyHistory([first, throwingEntry], head)).toEqual({
+    ok: false,
+    failure: { sequence: 2, reason: "invalid_payload" },
+  });
+
+  const getterSpy = vi.fn(() => 2);
+  const accessorEntry = Object.defineProperty({ ...second }, "sequence", {
+    enumerable: true,
+    configurable: true,
+    get: getterSpy,
+  });
+  await expect(mockLedger(head, [first, accessorEntry]).ledger.readHistory()).rejects.toMatchObject(
+    {
+      name: "EventLedgerIntegrityError",
+      failure: { sequence: 2, reason: "invalid_payload" },
+    },
+  );
+  expect(getterSpy).not.toHaveBeenCalled();
+  expect(verifyHistory([first, accessorEntry], head)).toEqual({
+    ok: false,
+    failure: { sequence: 2, reason: "invalid_payload" },
+  });
+
+  const throwingSlotPage: unknown[] = [first];
+  Object.defineProperty(throwingSlotPage, 1, {
+    enumerable: true,
+    configurable: true,
+    get() {
+      throw new Error("slot boom");
+    },
+  });
+  await expect(mockLedger(head, throwingSlotPage).ledger.readHistory()).rejects.toMatchObject({
+    name: "EventLedgerIntegrityError",
+    failure: { sequence: 2, reason: "invalid_payload" },
+  });
+  expect(verifyHistory(throwingSlotPage as LedgerEntry[], head)).toEqual({
+    ok: false,
+    failure: { sequence: 2, reason: "invalid_payload" },
+  });
+
+  const negativeLengthProxy = new Proxy([], {
+    get(target, prop, receiver) {
+      if (prop === "length") return -1;
+      return Reflect.get(target, prop, receiver) as unknown;
+    },
+  });
+  await expect(mockLedger(head, negativeLengthProxy).ledger.readHistory()).rejects.toMatchObject({
+    name: "EventLedgerIntegrityError",
+    failure: { sequence: 1, reason: "invalid_payload" },
+  });
+
+  const throwingHead = Object.defineProperty({ ...head }, "sequence", {
+    enumerable: true,
+    configurable: true,
+    get() {
+      throw new Error("head boom");
+    },
+  });
+  await expect(mockLedger(throwingHead).ledger.head()).rejects.toMatchObject(headFailure);
+  await expect(mockLedger(throwingHead).ledger.readHistory()).rejects.toMatchObject(headFailure);
+
+  const throwingDigestHead = Object.defineProperty({ ...head }, "entryDigest", {
+    enumerable: true,
+    configurable: true,
+    get() {
+      throw new Error("digest boom");
+    },
+  });
+  await expect(mockLedger(throwingDigestHead).ledger.head()).rejects.toMatchObject(headFailure);
+  await expect(mockLedger(Object.assign(new Date(0), head)).ledger.head()).rejects.toMatchObject(
+    headFailure,
+  );
+  await expect(
+    mockLedger(head, [first, Object.assign(new Date(0), second)]).ledger.readHistory(),
+  ).rejects.toMatchObject({
+    name: "EventLedgerIntegrityError",
+    failure: { sequence: 2, reason: "invalid_payload" },
+  });
+});
+
+it("bounds oversized pages past throughSequence without iterating huge sparse arrays", async () => {
+  const oversized: unknown[] = [first];
+  oversized.length = 10_000_000;
+  const { ledger, readHistory } = mockLedger(head, oversized);
+  await expect(ledger.readHistory({ throughSequence: 1 })).rejects.toMatchObject({
+    name: "EventLedgerIntegrityError",
+    failure: { sequence: 2, reason: "sequence_gap" },
+  });
+  expect(readHistory).toHaveBeenCalledTimes(1);
+});
+
+it("bounds total page iterations when the RPC exceeds the history page cap", async () => {
+  const readHead = vi.fn().mockResolvedValue({ sequence: 1001, entryDigest: "a".repeat(64) });
+  const readHistory = vi.fn((options?: { fromSequence?: number; throughSequence?: number }) =>
+    Promise.resolve([{ ...first, sequence: options?.fromSequence ?? 1 }]),
+  );
+  const ledger = client({ head: readHead, readHistory });
+  await expect(ledger.readHistory()).rejects.toMatchObject({
+    name: "EventLedgerIntegrityError",
+    failure: { sequence: 1001, reason: "sequence_gap" },
+  });
+  expect(readHistory).toHaveBeenCalledTimes(1000);
+});
+
+it("proves full-chain head agreement across multi-page Activity Event and Correction reads", async () => {
+  const baseEvent = event("1");
+  const correctionPayload: Correction = {
+    contract: "home.correction/v1",
+    correctionId: "corr-full-chain",
+    targetEventKey: baseEvent.eventKey,
+    action: "supersede",
+    reason: "Reviewed synthetic evidence",
+    provenance: baseEvent.provenance,
+    replacement: { ...baseEvent, subject: "Corrected subject" },
+  };
+  const thirdBody = {
+    formatVersion: 1,
+    sequence: 3,
+    entryType: "correction",
+    previousDigest: second.entryDigest,
+    payload: correctionPayload,
+  } as const;
+  const third: LedgerEntry = {
+    ...thirdBody,
+    entryDigest: digest(thirdBody),
+    comparisonDigest: comparisonDigest(correctionPayload),
+  };
+  const fullHead = { sequence: 3, entryDigest: third.entryDigest };
+
+  const { ledger, readHistory } = mockLedger(
+    fullHead,
+    [first],
+    [second, third],
+    [first, second],
+    [third],
+    [first, second, third],
+  );
+  await expect(ledger.readHistory()).resolves.toEqual([first, second, third]);
+  expect(readHistory).toHaveBeenNthCalledWith(1, { fromSequence: 1, throughSequence: 3 });
+  expect(readHistory).toHaveBeenNthCalledWith(2, { fromSequence: 2, throughSequence: 3 });
+
+  await expect(ledger.readHistory({ throughSequence: 3 })).resolves.toEqual([first, second, third]);
+  expect(readHistory).toHaveBeenNthCalledWith(3, { fromSequence: 1, throughSequence: 3 });
+  expect(readHistory).toHaveBeenNthCalledWith(4, { fromSequence: 3, throughSequence: 3 });
+
+  await expect(ledger.readHistory({ throughSequence: 5 })).resolves.toEqual([first, second, third]);
+  expect(readHistory).toHaveBeenNthCalledWith(5, { fromSequence: 1, throughSequence: 3 });
+
+  const uppercaseHead = { sequence: 3, entryDigest: third.entryDigest.toUpperCase() };
+  await expect(
+    mockLedger(uppercaseHead, [first], [second, third]).ledger.readHistory(),
+  ).resolves.toEqual([first, second, third]);
+
+  const mismatchedHead = { sequence: 3, entryDigest: second.entryDigest.toUpperCase() };
+  await expect(
+    mockLedger(mismatchedHead, [first], [second, third]).ledger.readHistory(),
+  ).rejects.toMatchObject(headFailure);
+
+  const coercedHead = { sequence: "3", entryDigest: second.entryDigest };
+  await expect(
+    mockLedger(coercedHead, [first], [second, third]).ledger.readHistory(),
+  ).rejects.toMatchObject(headFailure);
+});
+
+function createInMemoryEventLedger(pageSize = 2): EventLedger {
+  const stored: LedgerEntry[] = [];
+  const byEventKey = new Map<string, LedgerEntry>();
+  const byCorrectionId = new Map<string, LedgerEntry>();
+
+  const append = (input: unknown, entryType: "activity_event" | "correction"): AppendOutcome => {
+    const validated =
+      entryType === "activity_event" ? validateEvent(input) : validateCorrection(input);
+    if (!validated.ok) return { outcome: "refused", errors: validated.errors };
+    const payload = validated.value;
+    if (new TextEncoder().encode(canonicalJson(payload)).length > 1024 * 1024)
+      return { outcome: "refused", errors: ["Payload exceeds the 1 MiB ledger limit"] };
+    const comparison = comparisonDigest(payload);
+    const identifier =
+      payload.contract === "home.correction/v1" ? payload.correctionId : payload.eventKey;
+    const existing =
+      entryType === "activity_event" ? byEventKey.get(identifier) : byCorrectionId.get(identifier);
+    if (existing) {
+      return existing.comparisonDigest === comparison
+        ? {
+            outcome: "duplicate",
+            receipt: { sequence: existing.sequence, entryDigest: existing.entryDigest },
+          }
+        : { outcome: "conflict", identifier };
+    }
+    if (payload.contract === "home.correction/v1") {
+      const original = byEventKey.get(payload.targetEventKey);
+      const errors = correctionTargetErrors(
+        payload,
+        original?.entryType === "activity_event" ? original.payload : undefined,
+      );
+      if (errors.length) return { outcome: "refused", errors };
+    }
+    const previous = stored.at(-1);
+    const base = {
+      formatVersion: 1 as const,
+      sequence: (previous?.sequence ?? 0) + 1,
+      previousDigest: previous?.entryDigest ?? null,
+    };
+    const body =
+      entryType === "activity_event"
+        ? { ...base, entryType, payload: payload as ActivityEvent }
+        : { ...base, entryType, payload: payload as Correction };
+    const entryDigest = digest(body);
+    const fullEntry: LedgerEntry = { ...body, entryDigest, comparisonDigest: comparison };
+    stored.push(fullEntry);
+    if (fullEntry.entryType === "activity_event") byEventKey.set(identifier, fullEntry);
+    else byCorrectionId.set(identifier, fullEntry);
+    return { outcome: "appended", receipt: { sequence: base.sequence, entryDigest } };
+  };
+
+  const rpc: LedgerRpc = {
+    appendActivityEvent: (input) => Promise.resolve(append(input, "activity_event")),
+    appendCorrection: (input) => Promise.resolve(append(input, "correction")),
+    head: () => {
+      const last = stored.at(-1);
+      return Promise.resolve(
+        last ? { sequence: last.sequence, entryDigest: last.entryDigest } : null,
+      );
+    },
+    readHistory: (options) => {
+      const from = options?.fromSequence ?? 1;
+      const through = options?.throughSequence ?? Number.MAX_SAFE_INTEGER;
+      if (!Number.isSafeInteger(from) || from < 1 || !Number.isSafeInteger(through) || through < 0)
+        return Promise.reject(new RangeError("Invalid sequence bounds"));
+      const slice = stored
+        .filter((item) => item.sequence >= from && item.sequence <= through)
+        .slice(0, pageSize)
+        .map((item) => snapshot(item) as LedgerEntry);
+      return Promise.resolve(slice);
+    },
+  };
+  return client(rpc);
+}
+
+describeEventLedgerClientContract("in-memory", () => createInMemoryEventLedger(2));
