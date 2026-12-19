@@ -150,6 +150,18 @@ const profile = {
   permissionPolicy: "curator-default" as const,
 };
 
+function sessionSpec(workspace: SessionSpec["workspace"], hostPath: string): SessionSpec {
+  return {
+    workspace,
+    inputs: { hostPath, flags: [] },
+    profile,
+    provider: PROVIDERS.cloudflare,
+    instructions: CURATOR_INSTRUCTIONS,
+    maxDurationMs: 60_000,
+    decide: () => ({ outcome: { outcome: "cancelled" } }),
+  };
+}
+
 describe("configuration", () => {
   test("unpinned images, Windows drives, root and bad subnets are refused", async () => {
     const dirs = await folders();
@@ -241,6 +253,9 @@ describe("the Docker host adapter", () => {
 
     const agent = docker[agentIndex];
     const args = agent?.args ?? [];
+    for (const container of [agent, proxy, docker[probeIndex]]) {
+      expect(container?.args).toContain("--ipc=private");
+    }
     for (const flag of ["--read-only", "--cap-drop", "ALL", "no-new-privileges", "1000:1000"]) {
       expect(args).toContain(flag);
     }
@@ -422,6 +437,91 @@ describe("the Docker host adapter", () => {
     );
   });
 
+  test("sweeping leaves another Curator Run's live containers and attached network alone", async () => {
+    const dirs = await folders();
+    const fake = fakeProcesses();
+    const adapter = new DockerHostAdapter(config(dirs), {
+      ...fake.processes,
+      async run(command, args, options) {
+        const result = await fake.processes.run(command, args, options);
+        if (command !== "docker") return result;
+        if (args[0] === "ps" && args.includes("label=homer.curator.run")) {
+          expect(args[args.indexOf("--format") + 1]).toContain("{{.State}}");
+          const stdout = ["running", "restarting", "paused", "created", "dead"]
+            .map((state) => `ctr-${state}\t${state}\thomer-curator-other`)
+            .join("\n");
+          return { ...result, stdout };
+        }
+        if (args[0] === "network" && args.includes("label=homer.curator.run")) {
+          return { ...result, stdout: "other-net\n" };
+        }
+        if (args[1] === "inspect" && args.includes("other-net")) {
+          expect(args[args.indexOf("--format") + 1]).toContain("{{len .Containers}}");
+          return { ...result, code: 0, stdout: "other-net\t1\thomer-curator-other\n" };
+        }
+        return result;
+      },
+    });
+    const workspace = await adapter.exportTree();
+    try {
+      await adapter.runSession(sessionSpec(workspace, dirs.inputs));
+      const removals = fake.calls.filter(({ args }) => args.includes("rm"));
+      expect(removals.map(({ args }) => args)).toEqual([
+        ["rm", "--", "ctr-created"],
+        ["rm", "--", "ctr-dead"],
+        ["rm", "-f", `homer-curator-${workspace.id}-agent`],
+      ]);
+    } finally {
+      await adapter.cleanup(workspace);
+    }
+  });
+
+  test("concurrent adapters reserve distinct subnets after inspecting the same networks", async () => {
+    const dirs = await folders();
+    const fake = fakeProcesses();
+    let release!: () => void;
+    const bothInspecting = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let inspections = 0;
+    const processes: Processes = {
+      ...fake.processes,
+      async run(command, args, options) {
+        if (command === "docker" && args[0] === "network") {
+          if (args[1] === "ls" && !args.includes("--filter")) {
+            return { code: 0, stdout: "existing-net\n", stderr: "" };
+          }
+          if (args[1] === "inspect") {
+            if (++inspections === 2) release();
+            await bothInspecting;
+            return { code: 0, stdout: "172.17.0.0/16\n", stderr: "" };
+          }
+        }
+        return fake.processes.run(command, args, options);
+      },
+    };
+    const adapters = [
+      new DockerHostAdapter(config(dirs), processes),
+      new DockerHostAdapter(config(dirs), processes),
+    ];
+    const runs = await Promise.all(
+      adapters.map(async (adapter) => ({ adapter, workspace: await adapter.exportTree() })),
+    );
+    try {
+      await Promise.all(
+        runs.map(({ adapter, workspace }) =>
+          adapter.runSession(sessionSpec(workspace, dirs.inputs)),
+        ),
+      );
+      const subnets = fake.calls
+        .filter(({ args }) => args.includes("--subnet"))
+        .map(({ args }) => args[args.indexOf("--subnet") + 1]);
+      expect(subnets.sort()).toEqual(["172.31.249.0/24", "172.31.250.0/24"]);
+    } finally {
+      await Promise.all(runs.map(({ adapter, workspace }) => adapter.cleanup(workspace)));
+    }
+  });
+
   test("allocates a free subnet when 172.31.250.0/24 is occupied and sweeps orphan run resources", async () => {
     const dirs = await folders();
     const calls: { command: string; args: readonly string[]; timeoutMs?: number | undefined }[] =
@@ -440,7 +540,7 @@ describe("the Docker host adapter", () => {
           return ok();
         }
         if (command === "docker" && args[0] === "ps" && args.includes("label=homer.curator.run")) {
-          return ok("stale-ctr\thomer-curator-stale\n");
+          return ok("stale-ctr\texited\thomer-curator-stale\n");
         }
         if (
           command === "docker" &&
@@ -456,7 +556,7 @@ describe("the Docker host adapter", () => {
         if (command === "docker" && args[0] === "network" && args[1] === "inspect") {
           const fmt = args[args.indexOf("--format") + 1] ?? "";
           if (fmt.includes("IPAM")) return ok("172.31.250.0/24\n");
-          return ok("stale-net\thomer-curator-stale\n");
+          return ok("stale-net\t0\thomer-curator-stale\n");
         }
         return ok();
       },
@@ -560,11 +660,15 @@ describe("the Docker host adapter", () => {
     await expect(adapter.cleanup(workspace)).rejects.toThrow("left behind");
   });
 
-  test("reports oomKilled when the agent exits 137 before host kill", async () => {
+  test.each(["before", "during"])("classifies exit 137 %s host removal", async (timing) => {
     const dirs = await folders();
+    let exit!: (code: number) => void;
     const processes: Processes = {
       async run(command, args): Promise<ProcessResult> {
         const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
+        if (command === "docker" && args[0] === "rm" && args[2]?.endsWith("-agent")) {
+          exit(137);
+        }
         if (command === "git" && args.includes("rev-parse")) return ok("b".repeat(40) + "\n");
         if (command === "git" && args.includes("archive")) {
           await writeFile(args[args.indexOf("-o") + 1] ?? "", "tar");
@@ -577,12 +681,14 @@ describe("the Docker host adapter", () => {
         return ok();
       },
       start(): InteractiveProcess {
-        let exit: (code: number) => void = () => undefined;
         const exited = new Promise<number>((resolve) => {
           exit = resolve;
         });
         return {
-          write: () => queueMicrotask(() => exit(137)),
+          write() {
+            if (timing === "during") throw new Error("ACP write failed");
+            queueMicrotask(() => exit(137));
+          },
           endInput: () => undefined,
           onStdout: () => undefined,
           exited,
@@ -592,17 +698,13 @@ describe("the Docker host adapter", () => {
     };
     const adapter = new DockerHostAdapter(config(dirs), processes);
     const workspace = await adapter.exportTree();
-    const result = await adapter.runSession({
-      workspace,
-      inputs: { hostPath: dirs.inputs, flags: [] },
-      profile,
-      provider: PROVIDERS.cloudflare,
-      instructions: CURATOR_INSTRUCTIONS,
-      maxDurationMs: 60_000,
-      decide: () => ({ outcome: { outcome: "cancelled" } }),
-    });
-    expect(result).toEqual({ outcome: "failed", report: null, oomKilled: true });
+    const result = await adapter.runSession(sessionSpec(workspace, dirs.inputs));
     await adapter.cleanup(workspace);
+    expect(result).toEqual({
+      outcome: "failed",
+      report: null,
+      ...(timing === "before" && { oomKilled: true }),
+    });
   });
 
   test("rolls back network and proxy when egress probe fails", async () => {

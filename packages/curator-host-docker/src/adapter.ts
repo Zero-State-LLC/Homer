@@ -16,6 +16,7 @@ import { constants } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, open, readdir, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { CANCEL_GRACE_MS, lineSplitter, runAcpTurn, type AcpTransport } from "./acp.js";
+import { OPENHANDS_COMMAND } from "./openhands-candidate.js";
 import { nodeProcesses, type Processes } from "./processes.js";
 import { PROBE_EGRESS_OPEN, PROBE_SCRIPT, PROXY_PORT, PROXY_SCRIPT } from "./proxy.js";
 import { listTreeChanges, readAcceptedFile } from "./tree.js";
@@ -27,7 +28,14 @@ export const RUN_LABEL = "homer.curator.run";
 export const WORKSPACE_PATH = "/workspace";
 export const INPUTS_PATH = "/inputs";
 
-export const OPENHANDS_COMMAND = ["openhands", "acp"] as const;
+export const HARDENED_CONTAINER_FLAGS = [
+  "--read-only",
+  "--cap-drop",
+  "ALL",
+  "--security-opt",
+  "no-new-privileges",
+  "--ipc=private",
+] as const;
 
 export interface ExportedWorkspace extends WorkspaceHandle {
   readonly exportedCommitSha: string;
@@ -459,13 +467,15 @@ export class DockerHostAdapter implements HostAdapter {
       "--filter",
       `label=${RUN_LABEL}`,
       "--format",
-      `{{.ID}}\t{{.Label "${RUN_LABEL}"}}`,
+      `{{.ID}}\t{{.State}}\t{{.Label "${RUN_LABEL}"}}`,
     ]);
     if (containers.code === 0) {
       for (const line of containers.stdout.split(/\r?\n/)) {
-        const [id, runLabel] = line.split("\t");
+        const [id, state, runLabel] = line.split("\t");
+        if (state !== "exited" && state !== "created" && state !== "dead") continue;
         if (id && runLabel && DOCKER_ID.test(id) && !active.has(runLabel)) {
-          await this.docker(["rm", "-f", "--", id]).catch(() => null);
+          // Another adapter may have started this container since docker ps.
+          await this.docker(["rm", "--", id]).catch(() => null);
         }
       }
     }
@@ -480,13 +490,14 @@ export class DockerHostAdapter implements HostAdapter {
           "network",
           "inspect",
           "--format",
-          `{{.Id}}\t{{index .Labels "${RUN_LABEL}"}}`,
+          `{{.Id}}\t{{len .Containers}}\t{{index .Labels "${RUN_LABEL}"}}`,
           "--",
           ...ids,
         ]);
         if (inspected.code === 0) {
           for (const line of inspected.stdout.split(/\r?\n/)) {
-            const [id, runLabel] = line.split("\t");
+            const [id, attached, runLabel] = line.split("\t");
+            if (attached !== "0") continue;
             if (id && runLabel && DOCKER_ID.test(id) && !active.has(runLabel)) {
               await this.docker(["network", "rm", "--", id]).catch(() => null);
             }
@@ -503,7 +514,7 @@ export class DockerHostAdapter implements HostAdapter {
       .split(/\r?\n/)
       .map((id) => id.trim())
       .filter((id) => DOCKER_ID.test(id));
-    const used: string[] = [...RESERVED_SUBNETS];
+    const used: string[] = [];
     if (ids.length > 0) {
       const inspected = await this.docker([
         "network",
@@ -519,6 +530,8 @@ export class DockerHostAdapter implements HostAdapter {
         if (parseCidrRange(trimmed) !== null) used.push(trimmed);
       }
     }
+    // Read reservations after the last await so selection and reservation stay synchronous.
+    used.push(...RESERVED_SUBNETS);
     if (this.configuredSubnet !== null) {
       const configured = this.configuredSubnet;
       if (used.some((cidr) => cidrOverlaps(cidr, configured))) {
@@ -568,11 +581,7 @@ export class DockerHostAdapter implements HostAdapter {
       await chmod(proxyScript, 0o444);
       await chmod(probeScript, 0o444);
       const locked = [
-        "--read-only",
-        "--cap-drop",
-        "ALL",
-        "--security-opt",
-        "no-new-privileges",
+        ...HARDENED_CONTAINER_FLAGS,
         "--user",
         "65534:65534",
         "--pids-limit",
@@ -702,14 +711,9 @@ export class DockerHostAdapter implements HostAdapter {
       "127.0.0.1",
       "--user",
       `${this.user.uid}:${this.user.gid}`,
-      "--read-only",
+      ...HARDENED_CONTAINER_FLAGS,
       "--tmpfs",
       "/tmp:rw,size=1g,mode=1777",
-      "--cap-drop",
-      "ALL",
-      "--security-opt",
-      "no-new-privileges",
-      "--ipc=private",
       "--pids-limit",
       "512",
       "--memory",
@@ -768,8 +772,8 @@ export class DockerHostAdapter implements HostAdapter {
     } finally {
       // The core checks the folder next, so the agent must be gone first.
       child.endInput();
-      await this.docker(["rm", "-f", agent]).catch(() => null);
       hostKilled = true;
+      await this.docker(["rm", "-f", agent]).catch(() => null);
       child.kill();
       await child.exited;
     }

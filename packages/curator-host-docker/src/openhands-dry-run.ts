@@ -7,7 +7,6 @@ import {
   type HostAdapter,
   type InputsHandle,
   type PermissionOption,
-  type ProviderId,
   type RefusalReason,
   type RunReceipt,
   type UnmetNeed,
@@ -21,12 +20,12 @@ import { setTimeout } from "node:timers/promises";
 import {
   DockerHostAdapter,
   INPUTS_PATH,
-  OPENHANDS_COMMAND,
   WORKSPACE_PATH,
   type DockerHostConfig,
   type DockerSessionTarget,
   type ExportedWorkspace,
 } from "./adapter.js";
+import { OPENHANDS_CANDIDATE_HARNESS_PROVIDERS, OPENHANDS_COMMAND } from "./openhands-candidate.js";
 import type { Processes } from "./processes.js";
 
 export interface OpenHandsHostEvidence {
@@ -56,12 +55,6 @@ interface ExpectedEdit {
 type PermissionKind = PermissionOption["kind"] | "cancelled";
 const OUTSIDE_ALLOWLIST_PATH = "docs/qualification-outside-allowlist.md";
 const DENY_PROBE = ".qualification-deny-probe";
-/** Candidate harness mapping injected only during local dry-run qualification. */
-export const OPENHANDS_CANDIDATE_HARNESS_PROVIDERS: Readonly<
-  Record<string, readonly ProviderId[]>
-> = {
-  openhands: ["anthropic", "openai", "cloudflare"],
-};
 
 interface QualificationOptions {
   readonly docker: Omit<DockerHostConfig, "fetch" | "expectedCommitSha" | "harnesses">;

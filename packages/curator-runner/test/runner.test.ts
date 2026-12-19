@@ -1,5 +1,6 @@
 import { validateActivityEvent } from "@zs-home/shared-contracts";
 import { describe, expect, test } from "vitest";
+import { OPENHANDS_CANDIDATE_HARNESS_PROVIDERS as candidateHarnessProviders } from "../../curator-host-docker/src/openhands-candidate.js";
 import {
   PROVIDERS,
   checkChanges,
@@ -116,7 +117,10 @@ describe("compatibility", () => {
     ]);
   });
 
-  test("openhands is not globally registered in HARNESS_PROVIDERS before acceptance", () => {
+  test("openhands is not globally registered in HARNESS_PROVIDERS before acceptance", async () => {
+    expect(await import("../src/index.js")).not.toHaveProperty(
+      "OPENHANDS_CANDIDATE_HARNESS_PROVIDERS",
+    );
     const candidate = {
       ...profile,
       harness: "openhands",
@@ -135,7 +139,6 @@ describe("compatibility", () => {
 
   const openhands = "openhands";
   const openHandsHost = { ...host, harnesses: { openhands: "1.0.0" } };
-  const candidateHarnessProviders = { openhands: ["anthropic", "openai", "cloudflare"] as const };
 
   test.each(["anthropic", "openai", "cloudflare"] as const)(
     "OpenHands supports %s with its credential when explicitly injected",

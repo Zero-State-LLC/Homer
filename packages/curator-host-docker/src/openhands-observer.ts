@@ -2,13 +2,14 @@ import { PROVIDERS, type CuratorProfile } from "@zs-home/curator-runner";
 import { isIP } from "node:net";
 import { relative, sep } from "node:path";
 import {
+  HARDENED_CONTAINER_FLAGS,
   HARNESS_VERSION_LABEL,
   INPUTS_PATH,
-  OPENHANDS_COMMAND,
   RUN_LABEL,
   WORKSPACE_PATH,
   type DockerSessionTarget,
 } from "./adapter.js";
+import { OPENHANDS_COMMAND } from "./openhands-candidate.js";
 import type { OpenHandsObserver } from "./openhands-dry-run.js";
 import { nodeProcesses, type Processes } from "./processes.js";
 import { PROXY_PORT, PROXY_UPSTREAM_MARKER } from "./proxy.js";
@@ -302,11 +303,7 @@ export function createOpenHandsDockerObserver(options: ObserverOptions): OpenHan
               network,
               "--dns",
               "127.0.0.1",
-              "--read-only",
-              "--cap-drop",
-              "ALL",
-              "--security-opt",
-              "no-new-privileges",
+              ...HARDENED_CONTAINER_FLAGS,
               "--user",
               "65534:65534",
               "--pids-limit",

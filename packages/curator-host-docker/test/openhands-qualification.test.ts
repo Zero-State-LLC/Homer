@@ -22,7 +22,6 @@ import {
   DockerHostAdapter,
   HARNESS_VERSION_LABEL,
   nodeProcesses,
-  OPENHANDS_CANDIDATE_HARNESS_PROVIDERS,
   PROXY_PORT,
   PROXY_SCRIPT,
   runOpenHandsQualificationDryRun,
@@ -30,7 +29,7 @@ import {
   type OpenHandsQualificationOptions,
   type Processes,
 } from "../src/index.js";
-
+import { OPENHANDS_CANDIDATE_HARNESS_PROVIDERS } from "../src/openhands-candidate.js";
 import { PROXY_UPSTREAM_MARKER } from "../src/proxy.js";
 
 const fixtureSha = "b".repeat(40);
@@ -417,6 +416,12 @@ async function fixture(options: DoubleOptions = {}) {
 }
 
 describe("OpenHands Qualification (mode: ci-double)", () => {
+  test("the candidate provider mapping stays out of the public Docker package entrypoint", async () => {
+    expect(await import("../src/index.js")).not.toHaveProperty(
+      "OPENHANDS_CANDIDATE_HARNESS_PROVIDERS",
+    );
+  });
+
   test("runs all six checks, captures the local edit and never publishes or fetches", async () => {
     const { request, calls, agents, messages, containers, networks, validate, workRoot } =
       await fixture();
@@ -969,6 +974,7 @@ describe("OpenHands Docker observer (CI double)", () => {
       "never",
     ]);
     expect(probe).toContain("--read-only");
+    expect(probe).toContain("--ipc=private");
     expect(probe).toContain("--rm");
     expect(probe.slice(-3)).toEqual([target.proxyAddress, "3128", "api.cloudflare.com"]);
     expect(probe.join(" ")).toContain("CONNECT unlisted.invalid:443");
