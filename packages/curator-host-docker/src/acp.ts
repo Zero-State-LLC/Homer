@@ -32,6 +32,7 @@ export interface TurnOptions {
   readonly decide: (request: unknown) => PermissionResponse;
   readonly timeoutMs: number;
   readonly clientVersion: string;
+  readonly onSessionReady?: () => Promise<void>;
   /** Test seam; defaults to the real timers. */
   readonly timers?: Timers;
 }
@@ -61,7 +62,17 @@ export function lineSplitter(onLine: (line: string) => void, onOverflow: () => v
     buffer += chunk;
     let index = buffer.indexOf("\n");
     while (index !== -1) {
+      if (index > MAX_LINE_CHARS) {
+        buffer = "";
+        onOverflow();
+        return;
+      }
       const line = buffer.slice(0, index).replace(/\r$/, "");
+      if (line.length > MAX_LINE_CHARS) {
+        buffer = "";
+        onOverflow();
+        return;
+      }
       buffer = buffer.slice(index + 1);
       if (line.length > 0) onLine(line);
       index = buffer.indexOf("\n");
@@ -194,6 +205,10 @@ class AcpConnection {
 
   private agentRequest(id: string | number, method: string, params: unknown): void {
     if (method === "session/request_permission") {
+      if (this.sessionId === null || !isRecord(params) || params.sessionId !== this.sessionId) {
+        this.respond(id, { error: { code: -32602, message: "Invalid permission session" } });
+        return;
+      }
       this.respond(id, { result: this.decide(params) });
       return;
     }
@@ -235,6 +250,10 @@ export async function runAcpTurn(
     const session = await connection.request("session/new", { cwd: options.cwd, mcpServers: [] });
     if (!isRecord(session) || typeof session.sessionId !== "string") return "failed";
     connection.setSession(session.sessionId);
+    if (options.onSessionReady !== undefined) {
+      await Promise.race([options.onSessionReady(), deadline]);
+      if (timedOut) return "timed_out";
+    }
     prompting = true;
     const prompt = connection.request("session/prompt", {
       sessionId: session.sessionId,
@@ -256,9 +275,9 @@ export async function runAcpTurn(
     if (!isRecord(first)) return "failed";
     switch (first.stopReason) {
       case "end_turn":
+        return "completed";
       case "max_tokens":
       case "max_turn_requests":
-        return "completed";
       default:
         return "failed";
     }

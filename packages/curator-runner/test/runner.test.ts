@@ -1,6 +1,8 @@
 import { validateActivityEvent } from "@zs-home/shared-contracts";
 import { describe, expect, test } from "vitest";
+import { OPENHANDS_CANDIDATE_HARNESS_PROVIDERS as candidateHarnessProviders } from "../../curator-host-docker/src/openhands-candidate.js";
 import {
+  PROVIDERS,
   checkChanges,
   curatorBranch,
   decidePermission,
@@ -114,6 +116,65 @@ describe("compatibility", () => {
       { need: "harness_version", harness: "unknown", expected: "1", actual: null },
     ]);
   });
+
+  test("openhands is not globally registered in HARNESS_PROVIDERS before acceptance", async () => {
+    expect(await import("../src/index.js")).not.toHaveProperty(
+      "OPENHANDS_CANDIDATE_HARNESS_PROVIDERS",
+    );
+    const candidate = {
+      ...profile,
+      harness: "openhands",
+      harnessVersion: "1.0.0",
+      provider: "openai" as const,
+    };
+    const openHandsHost = {
+      ...host,
+      harnesses: { openhands: "1.0.0" },
+      credentials: ["OPENAI_API_KEY"],
+    };
+    expect(unmetNeeds(candidate, openHandsHost)).toEqual([
+      { need: "harness_unknown", harness: "openhands" },
+    ]);
+  });
+
+  const openhands = "openhands";
+  const openHandsHost = { ...host, harnesses: { openhands: "1.0.0" } };
+
+  test.each(["anthropic", "openai", "cloudflare"] as const)(
+    "OpenHands supports %s with its credential when explicitly injected",
+    (provider) => {
+      const candidate = { ...profile, harness: openhands, harnessVersion: "1.0.0", provider };
+      const credential = PROVIDERS[provider].credential ?? "";
+      expect(
+        unmetNeeds(
+          candidate,
+          { ...openHandsHost, credentials: [credential] },
+          candidateHarnessProviders,
+        ),
+      ).toEqual([]);
+      expect(
+        unmetNeeds(candidate, { ...openHandsHost, credentials: [] }, candidateHarnessProviders),
+      ).toEqual([{ need: "credential", name: credential }]);
+    },
+  );
+
+  test.each(["local", "xai"] as const)(
+    "OpenHands rejects %s even when explicitly injected",
+    (provider) => {
+      const candidate = { ...profile, harness: openhands, harnessVersion: "1.0.0", provider };
+      expect(
+        unmetNeeds(
+          candidate,
+          {
+            ...openHandsHost,
+            credentials: ["XAI_API_KEY"],
+            localEndpoints: [{ url: "http://127.0.0.1:8080", models: [profile.model] }],
+          },
+          candidateHarnessProviders,
+        ),
+      ).toEqual([{ need: "provider_unsupported", harness: "openhands", provider }]);
+    },
+  );
 
   test("a local model needs a loopback endpoint serving that model", () => {
     const local = { ...profile, provider: "local" as const, model: "nim/nemotron" };

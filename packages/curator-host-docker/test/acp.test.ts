@@ -147,6 +147,60 @@ describe("an ACP turn", () => {
     expect(agent.sent[3]).toEqual({ jsonrpc: "2.0", id: "p1", result: allowOnce });
   });
 
+  test("refuses permission requests before session setup and from other sessions", async () => {
+    const decisions: unknown[] = [];
+    const permission = (id: string, sessionId: string | null) => ({
+      jsonrpc: "2.0",
+      id,
+      method: "session/request_permission",
+      params: { sessionId, toolCall: { kind: "edit" }, options: [] },
+    });
+    const during = standard((prompt, reply) => {
+      reply(permission("foreign", "s2"));
+      reply(permission("bound", "s1"));
+      reply({ jsonrpc: "2.0", id: prompt.id, result: { stopReason: "end_turn" } });
+    });
+    const agent = fakeAgent((message, reply) => {
+      if (message.method === "initialize") reply(permission("unbound", null));
+      during(message, reply);
+    });
+    const result = await runAcpTurn(
+      agent.transport,
+      options({
+        decide: (request) => {
+          decisions.push(request);
+          return allowOnce;
+        },
+      }),
+    );
+    expect(result.outcome).toBe("completed");
+    expect(decisions).toHaveLength(1);
+    for (const id of ["unbound", "foreign"]) {
+      expect(agent.sent.find((message) => message.id === id)).toMatchObject({
+        error: { code: -32602 },
+      });
+    }
+    expect(agent.sent.find((message) => message.id === "bound")?.result).toEqual(allowOnce);
+  });
+
+  test("the session-ready hook finishes before prompting and shares the turn deadline", async () => {
+    const manual = manualTimers();
+    const agent = fakeAgent(standard(() => undefined));
+    const result = runAcpTurn(
+      agent.transport,
+      options({
+        timers: manual.timers,
+        onSessionReady: async () => {
+          expect(agent.sent.at(-1)?.method).toBe("session/new");
+          manual.fireAll();
+          await new Promise<void>(() => undefined);
+        },
+      }),
+    );
+    expect(await result).toMatchObject({ outcome: "timed_out" });
+    expect(agent.sent.map(({ method }) => method)).toEqual(["initialize", "session/new"]);
+  });
+
   test("file and terminal requests are refused as unsupported", async () => {
     const agent = fakeAgent(
       standard((prompt, reply) => {
@@ -236,6 +290,22 @@ describe("an ACP turn", () => {
     expect((await runAcpTurn(refusal.transport, options())).outcome).toBe("failed");
   });
 
+  test.each(["max_tokens", "max_turn_requests"] as const)(
+    "stopReason %s fails instead of reporting a completed turn",
+    async (stopReason) => {
+      const agent = fakeAgent(
+        standard((prompt, reply) => {
+          reply(chunk("Partial answer"));
+          reply({ jsonrpc: "2.0", id: prompt.id, result: { stopReason } });
+        }),
+      );
+      expect(await runAcpTurn(agent.transport, options())).toEqual({
+        outcome: "failed",
+        report: "Partial answer",
+      });
+    },
+  );
+
   test("an oversized last message gives no report", async () => {
     const agent = fakeAgent(
       standard((prompt, reply) => {
@@ -275,5 +345,19 @@ describe("line splitting", () => {
     );
     feed("x".repeat(5 * 1024 * 1024));
     expect(overflowed).toBe(true);
+  });
+
+  test("an oversized newline-terminated line in one chunk overflows instead of emitting", () => {
+    const lines: string[] = [];
+    let overflowed = false;
+    const feed = lineSplitter(
+      (line) => lines.push(line),
+      () => {
+        overflowed = true;
+      },
+    );
+    feed("x".repeat(5 * 1024 * 1024) + "\nnext\n");
+    expect(overflowed).toBe(true);
+    expect(lines).toEqual([]);
   });
 });
