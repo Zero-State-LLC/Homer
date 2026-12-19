@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import type { FleetMachine } from "@zs-home/shared-contracts";
 import {
+  FLEET_CLOCK_SKEW_MS,
   FLEET_FRESH_MS,
   projectFleetStatus,
   type FleetStatusSnapshot,
@@ -150,4 +151,65 @@ it("does not trust a report collected more than a minute ahead of Homer's clock"
   const ahead = status(snapshot({ collectedAt: iso(T0 + 61_000) }), T0);
   expect(ahead.state).toBe("stale");
   expect(ahead.machines[0]?.status).toBe("stale");
+});
+
+it.each([NaN, Infinity, -Infinity])("rejects a non-finite projection clock (%s)", (now) => {
+  const old = snapshot({ collectedAt: iso(T0 - 7 * 24 * 60 * 60_000) });
+  for (const report of [null, old, snapshot()]) {
+    expect(() => status(report, now)).toThrow(new RangeError("invalid_now"));
+  }
+});
+
+it("truncates fractional Fleet Report and Machine times to milliseconds at the skew limit", () => {
+  const view = status(
+    snapshot({
+      collectedAt: "2026-11-25T18:00:00.000999999Z",
+      machines: [machine({ lastSeenAt: "2026-11-25T18:01:00.000999999Z" })],
+    }),
+    T0,
+  );
+  expect(view.state).toBe("fresh");
+  expect(view.machines[0]?.status).toBe("up");
+});
+
+const invalidTimes = ["invalid", "2026-02-30T18:00:00Z", "2026-11-25", "2026-11-25T19:00:00+01:00"];
+
+it.each(invalidTimes)(
+  "shows an invalid last read (%s) as unknown within a fresh report",
+  (lastSeenAt) => {
+    const view = status(snapshot({ machines: [machine({ lastSeenAt }), bosgame] }));
+    expect(view.state).toBe("fresh");
+    expect(view.machines[0]).toMatchObject({ status: "unknown", reported: "up" });
+    expect(view.machines[1]?.status).toBe("up");
+  },
+);
+
+it.each(invalidTimes)(
+  "shows reported Machines as unknown for an invalid collection time (%s)",
+  (collectedAt) => {
+    const view = status(snapshot({ collectedAt }));
+    expect(view.state).toBe("stale");
+    expect(view.machines[0]).toMatchObject({
+      status: "unknown",
+      reported: "up",
+      reason: "The latest report's time does not parse.",
+    });
+  },
+);
+
+it.each([
+  { reference: "the report", collectedAt: T0, now: T0 + 30_000 },
+  { reference: "Homer's clock", collectedAt: T0 + 30_000, now: T0 },
+])("makes a Machine stale past the skew tolerance of $reference", ({ collectedAt, now }) => {
+  const atLimit = Math.min(collectedAt, now) + FLEET_CLOCK_SKEW_MS;
+  const report = (lastSeenAt: number) =>
+    snapshot({
+      collectedAt: iso(collectedAt),
+      machines: [machine({ lastSeenAt: iso(lastSeenAt) }), bosgame],
+    });
+  expect(status(report(atLimit), now).machines[0]?.status).toBe("up");
+  const view = status(report(atLimit + 1), now);
+  expect(view.state).toBe("fresh");
+  expect(view.machines[0]).toMatchObject({ status: "stale", reported: "up" });
+  expect(view.machines[1]?.status).toBe("up");
 });
