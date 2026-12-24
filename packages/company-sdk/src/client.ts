@@ -1,6 +1,6 @@
 import type { KnowledgeFlagQueueView } from "@zs-home/projections";
 import type { ContextPinSnapshot, IdentityResolution } from "@zs-home/shared-contracts/workers";
-import { validateRoutingPolicy } from "@zs-home/shared-contracts/workers";
+import { isRecord, validateRoutingPolicy } from "@zs-home/shared-contracts/workers";
 import {
   CompanySdkError,
   type CompanyClient,
@@ -15,10 +15,6 @@ const DEFAULT_TIMEOUT_MS = 10_000;
 /** The codes homer-catalog sends in `{ "error": ... }`. */
 const ERROR_CODE = /^[a-z_]{1,64}$/;
 const COMMIT = /^[0-9a-f]{40}$/;
-
-function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 /** A bare `https://` origin: no path, query, credentials or trailing slash. */
 function originOf(baseUrl: string): string {
@@ -43,7 +39,7 @@ function originOf(baseUrl: string): string {
 
 /** The commit a Context Pin must name: 40 hex characters. */
 function isContextPin(value: unknown): value is ContextPinSnapshot {
-  return record(value) && typeof value["commit"] === "string" && COMMIT.test(value["commit"]);
+  return isRecord(value) && typeof value["commit"] === "string" && COMMIT.test(value["commit"]);
 }
 
 /** The code homer-catalog sent, or a plain `http_<status>`. The body text is never read out. */
@@ -51,7 +47,7 @@ async function failureCode(response: Response): Promise<string> {
   const fallback = `http_${response.status}`;
   try {
     const body = await response.json<unknown>();
-    const error = record(body) ? body["error"] : undefined;
+    const error = isRecord(body) ? body["error"] : undefined;
     return typeof error === "string" && ERROR_CODE.test(error) ? error : fallback;
   } catch {
     return fallback;

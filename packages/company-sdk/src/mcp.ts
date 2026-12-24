@@ -1,4 +1,4 @@
-import type { IdentitySource } from "@zs-home/shared-contracts/workers";
+import { isRecord, type IdentitySource } from "@zs-home/shared-contracts/workers";
 import { resolveModelRoute } from "./routing.js";
 import {
   CompanySdkError,
@@ -105,9 +105,7 @@ function invalid(message: string): Parsed<never> {
 
 /** The argument object, or null when the caller sent something else. */
 function argumentsOf(args: unknown): Record<string, unknown> | null {
-  return typeof args === "object" && args !== null && !Array.isArray(args)
-    ? (args as Record<string, unknown>)
-    : null;
+  return isRecord(args) ? args : null;
 }
 
 /** The first argument outside the tool's schema, or null. */

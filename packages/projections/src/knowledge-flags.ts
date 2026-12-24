@@ -3,6 +3,7 @@
  * with the software-factory Verdict and the Curator Run that touched each one. Contract:
  * specs/knowledge-loop/spec.md. It carries ids, hashes and links only, never a flag's text.
  */
+import { isRecord } from "@zs-home/shared-contracts";
 import type { ActivityEvent, ActivityEventActor, TraceRef } from "@zs-home/shared-contracts";
 
 export type KnowledgeFlagStatus = "open" | "stuck" | "needs_human" | "resolved";
@@ -68,16 +69,12 @@ const TRACE_ID = /^[A-Za-z0-9._-]{1,128}$/;
 const OBSERVATION_HASH = /^[0-9a-f]{64}$/;
 const PULL_REQUEST_URL = /^https:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/pull\/[0-9]+$/;
 
-function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function itemsOf(value: unknown): readonly unknown[] {
   return Array.isArray(value) ? value : [];
 }
 
 function dataOf(event: ActivityEvent): Record<string, unknown> {
-  return record(event.data) ? event.data : {};
+  return isRecord(event.data) ? event.data : {};
 }
 
 function text(value: unknown): string | null {
@@ -91,7 +88,7 @@ function isFlagSource(value: string): value is FlagSource {
 }
 
 function traceRefOf(value: unknown): TraceRef | null {
-  if (!record(value) || value["provider"] !== "langfuse") return null;
+  if (!isRecord(value) || value["provider"] !== "langfuse") return null;
   const traceId = value["traceId"];
   if (typeof traceId !== "string" || !TRACE_ID.test(traceId)) return null;
   const url = value["url"];
@@ -230,7 +227,7 @@ export function projectOpenKnowledgeFlags(
       }
     }
     for (const entry of itemsOf(data["needsHuman"])) {
-      if (!record(entry)) continue;
+      if (!isRecord(entry)) continue;
       const key = entry["flag"];
       const result = entry["result"];
       if (typeof key !== "string") continue;
