@@ -3,10 +3,11 @@
 interface __BaseEnv_CatalogBindings {
 	MAPPING_CATALOG: DurableObjectNamespace<import("./index.js").MappingCatalogObject>;
 	BUZZ_CHANNELS: DurableObjectNamespace<import("./index.js").BuzzChannelCatalogObject>;
+	CURATOR_PROFILES: DurableObjectNamespace<import("./index.js").CuratorProfileCatalogObject>;
 }
 declare namespace Cloudflare {
 	interface GlobalProps {
-		durableNamespaces: "MappingCatalogObject" | "BuzzChannelCatalogObject";
+		durableNamespaces: "MappingCatalogObject" | "BuzzChannelCatalogObject" | "CuratorProfileCatalogObject";
 	}
 	interface Env extends __BaseEnv_CatalogBindings {}
 }

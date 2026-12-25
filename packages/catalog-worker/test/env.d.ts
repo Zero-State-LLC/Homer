@@ -1,4 +1,5 @@
 import type { BuzzChannelCatalogObject } from "../src/buzz-store.js";
+import type { CuratorProfileCatalogObject } from "../src/curator-profile-store.js";
 import type { MappingCatalogObject } from "../src/store.js";
 import type { EventLedgerObject } from "@zs-home/event-ledger/worker";
 declare global {
@@ -8,6 +9,7 @@ declare global {
       EVENT_LEDGER: DurableObjectNamespace<EventLedgerObject>;
       MAPPING_CATALOG: DurableObjectNamespace<MappingCatalogObject>;
       BUZZ_CHANNELS: DurableObjectNamespace<BuzzChannelCatalogObject>;
+      CURATOR_PROFILES: DurableObjectNamespace<CuratorProfileCatalogObject>;
     }
   }
 }
