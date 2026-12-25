@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { canonicalJson } from "./canonical-json.js";
 import { isRecord } from "./json.js";
 import type { RiskTier, WorkRequest } from "./types.js";
 
@@ -872,19 +873,6 @@ function numberRecord(value: unknown): Record<string, number> | undefined {
     result[key] = entry;
   }
   return result;
-}
-
-function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) {
-    return `[${value.map(canonicalJson).join(",")}]`;
-  }
-  if (isRecord(value)) {
-    return `{${Object.keys(value)
-      .sort()
-      .map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`)
-      .join(",")}}`;
-  }
-  return JSON.stringify(value) ?? "undefined";
 }
 
 function ok<T>(value: T): WorkRequestResult<T> {

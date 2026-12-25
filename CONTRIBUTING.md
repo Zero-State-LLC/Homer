@@ -47,7 +47,21 @@ Work Request's risk tier, which comes from reviewed policy.
 
 ## Land the fix
 
-If you discover a wrong term, rule, date, or Activity Event, land the fix in the authoritative file. Do not leave it only in a chat or a draft.
+Humans and agents working with a human in the same session land knowledge
+fixes in the authoritative file. If you are a task agent working alone and
+the fix belongs in `CONTEXT.md`, `AGENTS.md`, `docs/agents/` or `docs/map.md`,
+raise a [Knowledge Flag](CONTEXT.md) instead of editing those files.
+
+Name the file and term or heading, describe the gap, and link the evidence.
+You can suggest a fix. As [flag intake](specs/knowledge-loop/spec.md#knowledge-flags)
+rolls out, use a Buzz message tagged `knowledge-flag` in the flag channel,
+a Homer issue labelled `knowledge-flag`, or a ZER Task with that label.
+Until Buzz posting is verified, follow the [Linear fallback](docs/agents/buzz.md#flag-missing-or-wrong-knowledge).
+
+This is a Homer-only trial. After about a month, review the flags and
+resulting fixes before proposing the rule to agent-context.
+
+For direct fixes, use the authoritative source for each change.
 
 - A glossary term goes in [`CONTEXT.md`](CONTEXT.md).
 - The agent contract or Escalation goes in [`AGENTS.md`](AGENTS.md).

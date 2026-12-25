@@ -21,14 +21,15 @@ jobs:
           globs: "**/*.md"
   links:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # A 5xx from github.com has failed this check for links that were fine.
-      # If the first run fails, wait and run once more; the job takes the
-      # second run's result, so a dead link still fails (Danny, 2026-11-25).
+      # If the first run fails, wait and retry; a dead link still fails on the
+      # last attempt (Danny, 2026-11-25). Exclude lychee/ so a retry does not
+      # scan lychee/out.md written by the previous attempt.
       - name: Check links
         id: first
         continue-on-error: true
@@ -39,6 +40,7 @@ jobs:
             --max-retries 3
             --retry-wait-time 10
             --accept 200,206
+            --exclude-path lychee
             "./**/*.md"
           fail: true
         env:
@@ -47,7 +49,9 @@ jobs:
         if: steps.first.outcome == 'failure'
         run: sleep 60
       - name: Check links again
+        id: second
         if: steps.first.outcome == 'failure'
+        continue-on-error: true
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
         with:
           args: >-
@@ -55,6 +59,24 @@ jobs:
             --max-retries 3
             --retry-wait-time 10
             --accept 200,206
+            --exclude-path lychee
+            "./**/*.md"
+          fail: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Wait before the third run
+        if: steps.first.outcome == 'failure' && steps.second.outcome == 'failure'
+        run: sleep 120
+      - name: Check links a third time
+        if: steps.first.outcome == 'failure' && steps.second.outcome == 'failure'
+        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
+        with:
+          args: >-
+            --no-progress
+            --max-retries 3
+            --retry-wait-time 10
+            --accept 200,206
+            --exclude-path lychee
             "./**/*.md"
           fail: true
         env:
