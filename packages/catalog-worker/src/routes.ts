@@ -7,6 +7,7 @@ import { fleetStatusPaths } from "./fleet-status.js";
 import { directoryPaths } from "./directory-ui.js";
 import { editorPaths } from "./editor.js";
 import { runnerPaths } from "./runner-http.js";
+import { timelinePaths } from "./timeline.js";
 
 /**
  * Who calls each `homer-catalog` path (ADR 013): people and agents, through
@@ -20,7 +21,7 @@ export interface CatalogRoute {
 }
 const read: CatalogRoute = { caller: "person", audience: "read" };
 const admin: CatalogRoute = { caller: "person", audience: "admin" };
-const readPages = [...calendarPaths, ...directoryPaths, ...fleetStatusPaths];
+const readPages = [...calendarPaths, ...timelinePaths, ...directoryPaths, ...fleetStatusPaths];
 
 export const catalogRoutes: ReadonlyMap<string, CatalogRoute> = new Map<string, CatalogRoute>([
   ["/v1/catalog", read],
