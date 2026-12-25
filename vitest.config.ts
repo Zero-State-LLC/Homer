@@ -12,6 +12,7 @@ export default defineConfig({
             "packages/buzz-collector/test/**/*.test.ts",
             "packages/fleet-collector/test/**/*.test.ts",
             "packages/work-request-emitter/test/**/*.test.ts",
+            "packages/work-router/test/**/*.test.ts",
             "packages/runner-controller/test/**/*.test.ts",
             "packages/event-ledger/test/canonical.test.ts",
             "packages/projections/test/**/*.test.ts",
