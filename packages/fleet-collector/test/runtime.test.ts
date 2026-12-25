@@ -131,6 +131,55 @@ describe("the Collector runtime", () => {
     expect(h.posts[0]?.diagnostics.map((d) => d.code)).toContain("queue_full");
   });
 
+  it("reports queue_full only for the first batch after a Check fills the queue", async () => {
+    const h = harness({ reads: () => read(), check: () => "failure" });
+    await h.collector.checkOnce();
+    const stored = await h.store.load();
+    const seed = harness({ reads: () => read({ alerts: ok(alertsBody(range(1, 1))) }) });
+    await seed.collector.pollOnce();
+    const one = seed.posts[0]!.events[0]!;
+    await h.store.save({ ...stored, queue: Array.from({ length: MAX_QUEUE - 1 }, () => one) });
+    h.tick(60_000);
+    await h.collector.checkOnce();
+    const full = await h.store.load();
+    expect(full.queue).toHaveLength(MAX_QUEUE);
+    expect(full.collector.present.queue_full).toBe(new Date(START + 60_000).toISOString());
+
+    h.tick();
+    await h.collector.pollOnce();
+    expect(h.posts).toHaveLength(100);
+    expect(h.posts[0]?.diagnostics).toContainEqual({
+      code: "queue_full",
+      since: full.collector.present.queue_full,
+    });
+    expect(
+      h.posts
+        .slice(1)
+        .flatMap((p) => p.diagnostics)
+        .filter((d) => d.code === "queue_full"),
+    ).toEqual([]);
+    expect(h.posts.at(-1)?.diagnostics).toEqual([]);
+    const drained = await h.store.load();
+    expect(drained.queue).toEqual([]);
+    expect(drained.collector.present.queue_full).toBeUndefined();
+  });
+
+  it("persists a bounded retry deadline after the clock steps back", async () => {
+    const h = harness({ reads: () => read(), status: () => 503 });
+    await h.collector.pollOnce();
+    const at = h.tick(-3_600_000);
+    await h.collector.pollOnce();
+    expect(h.posts).toHaveLength(1);
+    const stored = await h.store.load();
+    expect(stored.delivery).toEqual({ failures: 1, nextAttemptAt: at + 300_000 });
+
+    const resumed = harness({ reads: () => read(), stored });
+    resumed.tick(at + 300_000 - START);
+    await resumed.collector.pollOnce();
+    expect(resumed.posts).toHaveLength(1);
+    expect((await resumed.store.load()).delivery).toEqual({ failures: 0, nextAttemptAt: 0 });
+  });
+
   it("carries a held gap with its first since through a failed post, and drops it after a 2xx", async () => {
     let history = range(1, 90);
     let status: number | "unreachable" = 201;
@@ -198,6 +247,31 @@ describe("the Collector runtime", () => {
     expect(starts).toEqual([...starts].sort((a, b) => a - b));
     // The latest snapshot only.
     expect(delivered[0]!.collectedAt).toBe(new Date(START + 20 * 30_000 + 300_000).toISOString());
+  });
+
+  it("serializes a poll and a Reachability Check in either order without losing writes", async () => {
+    const results: CheckResult[] = ["failure", "failure", "up"];
+    const h = harness({
+      reads: () => read({ alerts: ok(alertsBody(range(1, 1))) }),
+      check: () => results.shift() ?? "up",
+    });
+    await h.collector.checkOnce();
+    h.tick(60_000);
+    await Promise.all([h.collector.pollOnce(), h.collector.checkOnce()]);
+    const down = await h.store.load();
+    expect(down.collector.cursor?.id).toBe(1);
+    expect(down.reachability["pc-one"]?.state).toBe("down");
+    expect(keys(down.queue)).toEqual([`homer:machine.alert_fired:pc-one:reachability:${START}`]);
+
+    h.tick(60_000);
+    await Promise.all([h.collector.checkOnce(), h.collector.pollOnce()]);
+    expect(keys(h.posts[1]!.events)).toEqual([
+      `homer:machine.alert_fired:pc-one:reachability:${START}`,
+      `homer:machine.alert_cleared:pc-one:reachability:${START}`,
+    ]);
+    const up = await h.store.load();
+    expect(up.reachability["pc-one"]?.state).toBe("up");
+    expect(up.queue).toEqual([]);
   });
 
   it("coalesces a poll asked for while one is still running", async () => {

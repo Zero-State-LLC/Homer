@@ -47,6 +47,25 @@ describe("the Reachability Check", () => {
     expect(await checkSshBanner("127.0.0.1", junk.port)).toBe("failure");
   });
 
+  it("bounds the start of consecutive failures when the clock steps back", () => {
+    const first = applyCheck(initialReachability(), "failure", 90_000);
+    const second = applyCheck(first.next, "failure", 30_000);
+    expect(second.next.failingSince).toBe(30_000);
+    expect(second.transition).toEqual({ kind: "machine.alert_fired", startsAt: 30_000 });
+    expect(applyCheck(second.next, "up", 60_000).transition?.startsAt).toBe(30_000);
+  });
+
+  it("keeps the fired alert's startsAt when the clock steps back while down", () => {
+    const first = applyCheck(initialReachability(), "failure", 80_000);
+    const down = applyCheck(first.next, "failure", 90_000);
+    expect(down.next.state).toBe("down");
+    expect(down.transition).toEqual({ kind: "machine.alert_fired", startsAt: 80_000 });
+    const rollback = applyCheck(down.next, "failure", 30_000);
+    expect(rollback.transition).toBeUndefined();
+    const back = applyCheck(rollback.next, "up", 100_000);
+    expect(back.transition).toEqual({ kind: "machine.alert_cleared", startsAt: 80_000 });
+  });
+
   it("fires after two failures in a row, and clears on the first success afterwards", () => {
     const t = (s: number) => Date.parse("2026-11-24T18:00:00Z") + s * 1000;
     const one = applyCheck(initialReachability(), "failure", t(0));

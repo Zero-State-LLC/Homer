@@ -2,10 +2,10 @@ import { mkdir, open, readFile, rename } from "node:fs/promises";
 import { dirname } from "node:path";
 import { isRecord, type ActivityEvent } from "@zs-home/shared-contracts";
 import { initialState, type CollectorState } from "../poll.js";
+import { MAX_QUEUE } from "../report.js";
 import type { ReachabilityState } from "./reachability.js";
 
-/** The queue holds at most this many events. */
-export const MAX_QUEUE = 10_000;
+export { MAX_QUEUE };
 
 /**
  * Everything the Collector keeps on its host, saved as one file so the queue
