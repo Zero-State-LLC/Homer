@@ -10,6 +10,7 @@ import {
 } from "../src/index.js";
 import type { Correction } from "../src/index.js";
 import { canonicalJson, digest, entryBody } from "../src/canonical.js";
+import { describeEventLedgerClientContract } from "./client-contract.js";
 import { buzzEvent, event } from "./fixture.js";
 function ledger() {
   return env.EVENT_LEDGER.get(env.EVENT_LEDGER.newUniqueId()) as unknown as DurableObjectStub &
@@ -347,3 +348,12 @@ it("continues after a byte-limited page and verifies the complete chain", async 
   expect(history).toHaveLength(20);
   expect(verifyHistory(history, (await client.head())!)).toEqual({ ok: true });
 }, 30000);
+
+describeEventLedgerClientContract("miniflare", () => {
+  const id = env.EVENT_LEDGER.newUniqueId();
+  const namespace = {
+    get: () => env.EVENT_LEDGER.get(id),
+    idFromName: () => id,
+  };
+  return openEventLedger(namespace as unknown as typeof env.EVENT_LEDGER);
+});
