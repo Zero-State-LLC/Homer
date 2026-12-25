@@ -1,0 +1,8 @@
+{
+  "name": "curator-host-tools",
+  "private": true,
+  "description": "Programs the curator host installs with npm ci --ignore-scripts. Not a workspace.",
+  "dependencies": {
+    "markdownlint-cli2": "0.24.2"
+  }
+}

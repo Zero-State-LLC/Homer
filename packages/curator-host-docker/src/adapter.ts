@@ -15,6 +15,7 @@ import { randomBytes } from "node:crypto";
 import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { lineSplitter, runAcpTurn, type AcpTransport } from "./acp.js";
+import { requireLinuxPath } from "./paths.js";
 import { nodeProcesses, type Processes } from "./processes.js";
 import { PROBE_EGRESS_OPEN, PROBE_SCRIPT, PROXY_PORT, PROXY_SCRIPT } from "./proxy.js";
 import { listTreeChanges, readAcceptedFile } from "./tree.js";
@@ -93,14 +94,6 @@ function singleLine(raw: string): string {
   return value;
 }
 const SUBNET = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.0\/24$/;
-const WINDOWS_DRIVE = /^\/mnt\/[a-z](\/|$)/i;
-
-function requireLinuxPath(label: string, path: string): void {
-  if (!isAbsolute(path)) throw new TypeError(`${label} must be an absolute path.`);
-  if (WINDOWS_DRIVE.test(path)) {
-    throw new TypeError(`${label} must be on the Linux file system, not a Windows drive.`);
-  }
-}
 
 /** The OpenAI-compatible base URL a harness should use, or null for the harness default. */
 export function providerBaseUrl(

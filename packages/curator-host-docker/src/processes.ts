@@ -13,7 +13,14 @@ export interface ProcessResult {
 export interface RunOptions {
   /** Extra environment variables for this call only. */
   readonly env?: Readonly<Record<string, string>>;
+  /** For `run`: at the limit, the child and everything it started are killed, and the code is -1. */
   readonly timeoutMs?: number;
+  /**
+   * The child's working folder. Default: the runner's. Set it for a tool that reads
+   * configuration from its working folder, so only a folder the runner controls is read.
+   * For `run` only.
+   */
+  readonly cwd?: string;
 }
 
 /** A long-running child with piped standard input and output. */
@@ -28,7 +35,11 @@ export interface InteractiveProcess {
 
 export interface Processes {
   run(command: string, args: readonly string[], options?: RunOptions): Promise<ProcessResult>;
-  start(command: string, args: readonly string[], options?: RunOptions): InteractiveProcess;
+  start(
+    command: string,
+    args: readonly string[],
+    options?: Omit<RunOptions, "cwd">,
+  ): InteractiveProcess;
 }
 
 /** Output kept per stream. Anything past it is dropped, so a noisy child cannot exhaust memory. */
@@ -54,14 +65,41 @@ function childEnv(extra: Readonly<Record<string, string>> = {}): Record<string, 
 export const nodeProcesses: Processes = {
   run(command, args, options = {}) {
     return new Promise((resolve, reject) => {
+      const limited = options.timeoutMs !== undefined;
       const child = spawn(command, [...args], {
         env: childEnv(options.env),
         stdio: ["ignore", "pipe", "pipe"],
         shell: false,
-        ...(options.timeoutMs === undefined ? {} : { timeout: options.timeoutMs }),
+        // A time-limited child leads its own process group, so the limit can end everything it
+        // started. Spawn's own `timeout` signals only the child, and a grandchild that keeps the
+        // output pipes open would hold `close` back for as long as it runs.
+        detached: limited,
+        ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
       });
       let stdout = "";
       let stderr = "";
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const settle = (finish: () => void) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        finish();
+      };
+      if (limited) {
+        timer = setTimeout(() => {
+          if (child.pid !== undefined) {
+            try {
+              process.kill(-child.pid, "SIGKILL");
+            } catch {
+              // The whole group has already exited.
+            }
+          }
+          child.stdout.destroy();
+          child.stderr.destroy();
+          settle(() => resolve({ code: -1, stdout, stderr }));
+        }, options.timeoutMs);
+      }
       child.stdout.setEncoding("utf8");
       child.stderr.setEncoding("utf8");
       child.stdout.on("data", (chunk: string) => {
@@ -70,8 +108,8 @@ export const nodeProcesses: Processes = {
       child.stderr.on("data", (chunk: string) => {
         if (stderr.length < MAX_CAPTURE_CHARS) stderr += chunk;
       });
-      child.on("error", reject);
-      child.on("close", (code) => resolve({ code: code ?? -1, stdout, stderr }));
+      child.on("error", (error) => settle(() => reject(error)));
+      child.on("close", (code) => settle(() => resolve({ code: code ?? -1, stdout, stderr })));
     });
   },
 
