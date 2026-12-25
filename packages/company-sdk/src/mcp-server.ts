@@ -36,7 +36,11 @@ export function createCompanyMcpServer(client: CompanyClient): Server {
   }));
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
-    const result = await dispatchMcpTool(client, request.params.name, request.params.arguments);
+    const result = await dispatchMcpTool(
+      client,
+      request.params.name,
+      request.params.arguments ?? {},
+    );
     if (result.ok) {
       return { content: [{ type: "text", text: JSON.stringify(result.value) }] };
     }

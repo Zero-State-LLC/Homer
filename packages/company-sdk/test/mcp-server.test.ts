@@ -57,6 +57,13 @@ it("dispatches a tool call as JSON text, and marks an unknown tool as an error",
   const [block] = result.content as readonly { readonly type: string; readonly text: string }[];
   expect(block).toMatchObject({ type: "text" });
   expect(JSON.parse(block?.text ?? "")).toMatchObject({ state: "none", machines: [] });
+  const omitted = await client.callTool({ name: "homer_get_fleet_health" });
+  expect(omitted.isError).toBeFalsy();
+  const [omittedBlock] = omitted.content as readonly {
+    readonly type: string;
+    readonly text: string;
+  }[];
+  expect(JSON.parse(omittedBlock?.text ?? "")).toMatchObject({ state: "none", machines: [] });
   const unknown = await client.callTool({ name: "homer_write_everything", arguments: {} });
   expect(unknown.isError).toBe(true);
   expect(JSON.stringify(unknown.content)).toContain("unknown_tool");

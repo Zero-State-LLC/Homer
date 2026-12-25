@@ -3,7 +3,7 @@
  * with the software-factory Verdict and the Curator Run that touched each one. Contract:
  * specs/knowledge-loop/spec.md. It carries ids, hashes and links only, never a flag's text.
  */
-import { isRecord } from "@zs-home/shared-contracts";
+import { isRecord } from "@zs-home/shared-contracts/workers";
 import type { ActivityEvent, ActivityEventActor, TraceRef } from "@zs-home/shared-contracts";
 
 export type KnowledgeFlagStatus = "open" | "stuck" | "needs_human" | "resolved";
