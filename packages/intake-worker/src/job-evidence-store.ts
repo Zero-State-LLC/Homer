@@ -187,7 +187,13 @@ export class WorkflowJobEvidenceObject extends DurableObject<unknown> {
     let maxRank = 0;
     let selected: GitHubJobObservation | null = null;
     const conflicts = new Set<string>();
+    let explicitAttempt: number | null = null;
     for (const observation of observations) {
+      if (positive(observation.runAttempt)) {
+        if (explicitAttempt !== null && explicitAttempt !== observation.runAttempt)
+          conflicts.add("conflicting_run_attempts");
+        explicitAttempt = observation.runAttempt;
+      }
       const next = rank[observation.status];
       if (next > maxRank) {
         maxRank = next;

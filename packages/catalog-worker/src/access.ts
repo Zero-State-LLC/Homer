@@ -13,6 +13,8 @@ export interface AccessConfig {
   ACCESS_ADMIN_AUD: string;
   CATALOG_NAME: string;
 }
+type AccessJwtConfig = Omit<AccessConfig, "CATALOG_NAME">;
+
 export interface Identity {
   principal: string;
   kind: "human" | "workload";
@@ -23,15 +25,19 @@ const resolvers = new Map<string, JWTVerifyGetKey>();
 export function validAccessIssuer(issuer: string | undefined): boolean {
   return ISSUER.test(issuer ?? "");
 }
-export function validateAccessConfig(config: AccessConfig): void {
+export function validateAccessJwtConfig(config: AccessJwtConfig): void {
   if (
     !validAccessIssuer(config.ACCESS_ISSUER) ||
     !config.ACCESS_READ_AUD?.trim() ||
     !config.ACCESS_ADMIN_AUD?.trim() ||
-    config.ACCESS_READ_AUD === config.ACCESS_ADMIN_AUD ||
-    !config.CATALOG_NAME?.trim()
+    config.ACCESS_READ_AUD === config.ACCESS_ADMIN_AUD
   )
     throw new Error("access_not_configured");
+}
+
+export function validateAccessConfig(config: AccessConfig): void {
+  validateAccessJwtConfig(config);
+  if (!config.CATALOG_NAME?.trim()) throw new Error("access_not_configured");
 }
 
 function resolverFor(issuer: string, key?: JWTVerifyGetKey): JWTVerifyGetKey {
@@ -66,6 +72,21 @@ async function identityOf(payload: JWTPayload, issuer: string): Promise<Identity
   };
 }
 
+async function verifyApplicationToken(
+  token: string,
+  config: AccessJwtConfig,
+  admin: boolean,
+  key?: JWTVerifyGetKey,
+): Promise<Identity> {
+  const { payload } = await jwtVerify(token, resolverFor(config.ACCESS_ISSUER, key), {
+    issuer: config.ACCESS_ISSUER,
+    audience: admin ? config.ACCESS_ADMIN_AUD : [config.ACCESS_READ_AUD, config.ACCESS_ADMIN_AUD],
+    algorithms: ["RS256"],
+    requiredClaims: ["sub", "exp", "iat"],
+  });
+  return identityOf(payload, config.ACCESS_ISSUER);
+}
+
 /** A person or agent: with `admin`, the admin audience only; otherwise the read or the admin audience. */
 export async function verifyAccessIdentity(
   token: string,
@@ -74,13 +95,19 @@ export async function verifyAccessIdentity(
   key?: JWTVerifyGetKey,
 ): Promise<Identity> {
   validateAccessConfig(config);
-  const { payload } = await jwtVerify(token, resolverFor(config.ACCESS_ISSUER, key), {
-    issuer: config.ACCESS_ISSUER,
-    audience: admin ? config.ACCESS_ADMIN_AUD : [config.ACCESS_READ_AUD, config.ACCESS_ADMIN_AUD],
-    algorithms: ["RS256"],
-    requiredClaims: ["sub", "exp", "iat"],
-  });
-  return identityOf(payload, config.ACCESS_ISSUER);
+  return verifyApplicationToken(token, config, admin, key);
+}
+
+/** Only the read-only Job Attempt view can serve receipts without a catalog. */
+export async function verifyJobEvidenceAdmin(
+  token: string,
+  config: AccessJwtConfig,
+  key?: JWTVerifyGetKey,
+): Promise<string> {
+  validateAccessJwtConfig(config);
+  const identity = await verifyApplicationToken(token, config, true, key);
+  if (identity.kind !== "human") throw new Error("invalid_admin_identity");
+  return identity.principal;
 }
 
 /**
