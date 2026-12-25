@@ -20,9 +20,21 @@ test("a file-wide disable is found, with and without rule names", () => {
   );
 });
 
+test("a multiline file-wide disable is reported at the start of the block", () => {
+  const body = "const value = 1;\n  /*\n  eslint-disable\n  */";
+  const found = findFileWideDisables(["a.ts"], () => body, never);
+  assert.deepEqual(found, [{ file: "a.ts", line: 2, text: "/*\n  eslint-disable" }]);
+});
+
 test("a line-level disable and a re-enable are allowed", () => {
-  const body =
-    "// eslint-disable-next-line no-implied-eval -- parse only\n/* eslint-enable */\n// eslint-disable-line no-console\n/* eslint-disable-next-line no-console */";
+  const body = [
+    "// eslint-disable-next-line no-implied-eval -- parse only",
+    "/* eslint-enable */",
+    "// eslint-disable-line no-console",
+    "/* eslint-disable-next-line no-console */",
+    "/*\n eslint-disable-next-line no-console */",
+    "/*\n eslint-disable-line no-console */",
+  ].join("\n");
   assert.deepEqual(
     findFileWideDisables(["a.ts"], () => body, never),
     [],
