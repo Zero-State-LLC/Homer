@@ -5,6 +5,29 @@ the runtime catalog and migration plan steps 2 and 3. Deployment and source
 registration remain pending.
 The route is served by `homer-intake`, the Worker for machines (ADR 013).
 
+## Proposed amendment: client-server Homer on AWS (draft)
+
+Not accepted. Applies only if Danny accepts the draft
+[client-server intent](../../docs/intent/client-server-aws.md) and
+ADRs [015](../adr/015-client-server-react-rest.md) to
+[021](../adr/021-mcp-server.md). The accepted text
+below is unchanged until then. O-numbers are the intent's open questions.
+
+- **Service.** The route is served by `homer-intake`, now a Node.js service with
+  Express ([ADR 018](../adr/018-three-services-by-caller.md)), on its own host
+  name ([ADR 016](../adr/016-aws-hosting.md)). The path becomes
+  `POST /v1/webhooks/github` (D30); GitHub's webhook setting is updated to
+  match. The HMAC check, 1 MiB streamed limit, status codes and receipts are
+  unchanged.
+- **Secret.** `GITHUB_WEBHOOK_SECRET` is read from AWS Secrets Manager (D13).
+- **Storage.** The cross-Worker ledger and catalog bindings become database
+  roles; the steps that configure them (workflow steps 1 and 2) become database
+  grants. Appending is still awaited before the reply.
+- **Tests.** "Real local workerd catalog and Event Ledger bindings" becomes
+  PostgreSQL in Docker Compose. "Dry-run the production Worker bundle" becomes
+  "build the `homer-intake` image". The Web Crypto reference becomes Node.js
+  `crypto` (`createHmac`, `timingSafeEqual`).
+
 ## Contract and state transitions
 
 POST `/v1/hooks/github` authenticates GitHub with HMAC-SHA256 over the exact body

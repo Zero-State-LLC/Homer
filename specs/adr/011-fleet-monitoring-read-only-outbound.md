@@ -5,6 +5,21 @@ Intent: [Remote fleet monitoring through sparkDash](../../docs/intent/fleet-moni
 (accepted by Danny on 2026-11-24, #69).
 Spec: [Fleet monitoring through sparkDash](../fleet-monitoring/spec.md).
 
+## Proposed amendment: client-server Homer on AWS (draft)
+
+Not accepted. Applies only if Danny accepts the draft
+[client-server intent](../../docs/intent/client-server-aws.md) and
+ADRs [015](015-client-server-react-rest.md) to
+[021](021-mcp-server.md). The accepted text
+below is unchanged until then. O-numbers are the intent's open questions.
+
+- "Homer's side runs on Cloudflare" becomes AWS ([ADR 016](016-aws-hosting.md)).
+  "The Event Ledger is binding-only, with no public endpoint" stays true: only
+  service roles reach it ([ADR 018](018-three-services-by-caller.md)).
+- "Through Cloudflare Access" and "the token's Access application" become the
+  Homer-issued machine token of [ADR 019](019-identity-and-access-on-aws.md). The
+  decision itself, read-only and outbound only, is unchanged.
+
 ## Context
 
 Danny wants every machine the team can reach over SSH watched from Homer, and

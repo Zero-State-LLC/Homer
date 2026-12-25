@@ -6,6 +6,22 @@ Intent: [calendar runners](../../docs/intent/calendar-runners.md) (accepted).
 Design: [ADR 003](../adr/003-runner-operations-telemetry.md).
 Related: [runner scheduling spec](../runner-scheduling/spec.md), [PR #44](https://github.com/Zero-State-LLC/Homer/pull/44).
 
+## Proposed amendment: client-server Homer on AWS (draft)
+
+Not accepted. Applies only if Danny accepts the draft
+[client-server intent](../../docs/intent/client-server-aws.md) and
+ADRs [015](../adr/015-client-server-react-rest.md) to
+[021](../adr/021-mcp-server.md). The accepted text
+below is unchanged until then. O-numbers are the intent's open questions.
+
+- **Storage.** `WorkflowJobEvidenceObject`, its `JOB_EVIDENCE` binding and the
+  `job-evidence-v1` migration become the `evidence.workflow_job_evidence` table
+  and a numbered migration ([ADR 017](../adr/017-postgresql-storage.md)), owned
+  by `homer-intake` ([ADR 018](../adr/018-three-services-by-caller.md)).
+- **Rollback.** "Preserve the Durable Object class export and binding" becomes
+  "never drop the table or its rows"; migrations are forward-only. The
+  10,000-delivery ceiling and the admission rules are unchanged.
+
 ## Scope
 
 The first deliverable is a pure, effect-free mapping layer for GitHub `workflow_job` webhook records and optional read-only `workflow_run` plus job API enrichment. Version 0.2.0 adds a signed, opt-in webhook admission path and a separate immutable, SQL-backed operational evidence store with original delivery receipts. It still does not create an Event Ledger Activity Event, call a GitHub API, enroll a machine, dispatch CI, or claim production activation. This requires a reviewed additive Durable Object migration before deployment.

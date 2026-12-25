@@ -9,6 +9,33 @@ Amended by the fleet monitoring spec (ZER-80): fleet reports, below. Amended
 in ZER-113: a monitored machine has no enrollment, poll or report, and a fleet
 collector's binding names only configured machines.
 
+## Proposed amendment: client-server Homer on AWS (draft)
+
+Not accepted. Applies only if Danny accepts the draft
+[client-server intent](../../docs/intent/client-server-aws.md) and
+ADRs [015](../adr/015-client-server-react-rest.md) to
+[021](../adr/021-mcp-server.md). The accepted text
+below is unchanged until then. O-numbers are the intent's open questions.
+
+- **Services.** `homer-intake` keeps poll and report; `homer-catalog`'s
+  enrollment and lifecycle controls move to `homer-api`
+  ([ADR 018](../adr/018-three-services-by-caller.md)). The paths become
+  `GET /v1/machines/{id}/desired-state` and `POST /v1/machines/{id}/reports`,
+  with the machine id in the path instead of the query (D30). Bodies, status
+  codes and refusals are unchanged. The admin routes move to
+  `/api/v1/machines/{id}/...` ([API map](../api/README.md)).
+- **Machine sign-in.** `RUNNER_CONTROLLER_AUD`, `FLEET_COLLECTOR_AUD` and their
+  Access applications become Homer-issued machine tokens, created by an admin at
+  enrollment and carrying the `runner-controller:report` or `fleet:report`
+  Permission ([ADR 019](../adr/019-identity-and-access-on-aws.md), D27). "Only workload
+  identities with an explicit reviewed machine binding may poll or report" is
+  unchanged.
+- **Storage.** Bindings, reports and the heartbeat become `fleet.*` tables;
+  compare-and-swap and atomic rejection of superseded intent become a
+  `SERIALIZABLE` transaction ([ADR 017](../adr/017-postgresql-storage.md)).
+  "Appended through the Event Ledger binding" becomes the `homer_intake` append
+  role.
+
 ## Decision and boundaries
 
 Homer supplies desired state and records authenticated host reports. GitHub remains

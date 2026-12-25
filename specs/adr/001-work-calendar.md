@@ -2,6 +2,18 @@
 
 Status: accepted by Danny on 2026-11-21, for implementation.
 
+## Proposed amendment: client-server Homer on AWS (draft)
+
+Not accepted. Applies only if Danny accepts the draft
+[client-server intent](../../docs/intent/client-server-aws.md) and
+ADRs [015](015-client-server-react-rest.md) to
+[021](021-mcp-server.md). The accepted text
+below is unchanged until then. O-numbers are the intent's open questions.
+
+- "Browser tests exercise real Worker data" becomes "real API data from
+  `homer-api` and PostgreSQL" ([ADR 015](015-client-server-react-rest.md),
+  [ADR 017](017-postgresql-storage.md)). The rest of the decision is unchanged.
+
 ## Decision
 
 Expose the existing Activity Calendar Projection through authenticated HTTP and a

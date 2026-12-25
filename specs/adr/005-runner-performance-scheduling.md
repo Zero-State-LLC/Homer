@@ -4,6 +4,20 @@ Status: accepted by Danny on 2026-11-22, by his continuation, as design directio
 Intent: [runner performance and scheduling](../../docs/intent/runner-performance-scheduling.md) (accepted for offline scope).
 Dependencies: [ADR 002](002-pc-mac-runners.md), [ADR 003](003-runner-operations-telemetry.md), [scoped controller](../runner-controller/spec.md), [lifecycle](../runner-lifecycle/spec.md). The underlying PRs #35, #38 and #39 are stacked and unmerged as of this drafting.
 
+## Proposed amendment: client-server Homer on AWS (draft)
+
+Not accepted. Applies only if Danny accepts the draft
+[client-server intent](../../docs/intent/client-server-aws.md) and
+ADRs [015](015-client-server-react-rest.md) to
+[021](021-mcp-server.md). The accepted text
+below is unchanged until then. O-numbers are the intent's open questions.
+
+- "Cloudflare Workers serve authenticated APIs, and Durable Objects may
+  coordinate small revised policy/configuration state" becomes "`homer-api`
+  serves authenticated APIs, and PostgreSQL holds small revised policy and
+  configuration state" ([ADR 017](017-postgresql-storage.md),
+  [ADR 018](018-three-services-by-caller.md)).
+
 ## Context and proposed decision
 
 Treat CI performance as a measured, source-linked operational property, not an advertised runner capability. Add an advisory candidate-selection Projection to Homer. Do not create another CI execution engine: GitHub Actions remains Authority for job assignment, matching, registration and workflow job events. Homer holds reviewed fleet configuration, its own operation records, and read-only Observations and Projections.

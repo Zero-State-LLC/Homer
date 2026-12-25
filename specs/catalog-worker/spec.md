@@ -4,6 +4,50 @@ Status: accepted by Danny on 2026-11-20, by his Cloudflare hosting direction,
 under the accepted foundation intent and the migration plan's authenticated
 adapter step.
 
+## Proposed amendment: client-server Homer on AWS (draft)
+
+Not accepted. Applies only if Danny accepts the draft
+[client-server intent](../../docs/intent/client-server-aws.md) and
+ADRs [015](../adr/015-client-server-react-rest.md) to
+[021](../adr/021-mcp-server.md). The accepted text
+below is unchanged until then. O-numbers are the intent's open questions.
+
+- **Service and storage.** The catalog moves to `homer-api`
+  ([ADR 018](../adr/018-three-services-by-caller.md)). The `MappingCatalogObject`
+  Durable Object becomes the `catalog.history` table
+  ([ADR 017](../adr/017-postgresql-storage.md)). Revision, `If-Match`, history
+  and principal-digest rules are unchanged.
+- **Routes.** `GET /v1/catalog`, `GET /v1/admin/catalog/snapshot` and
+  `PUT /v1/admin/catalog` become `GET` and `PUT /api/v1/repository-mappings`
+  ([API map](../api/README.md); D40). Status and error codes are unchanged.
+- **Sign-in.** "Signed Access JWT", the read and admin application audiences and
+  the Access JWKS become [ADR 019](../adr/019-identity-and-access-on-aws.md):
+  a server-held session after email-and-password or Google sign-in for the UI,
+  and personal access tokens for everything else. Read and admin become the
+  `repository-mappings:read` and `repository-mappings:write` Permissions. The
+  principal-digest and no-email rules carry over as its invariants.
+- **Runtime catalog editor.** The editor page and its script and style routes
+  become the React page `/admin/repositories`
+  ([ADR 015](../adr/015-client-server-react-rest.md)). Every behaviour rule in
+  that section stays: load, review, save with `If-Match`, disabled save while in
+  flight, confirmation before reloading a dirty draft, the draft kept on a stale
+  revision, an expired session or an uncertain network result, no automatic
+  retry, and text rendered as text. The CSP and headers move to CloudFront and
+  the API (ADR 015).
+- **CORS (D40).** "Cross-origin browser requests are refused; no permissive
+  CORS is enabled" becomes "only allowlisted application origins get CORS,
+  with credentials; nothing permissive". The React application and the API are
+  on separate origins in production and local development
+  ([ADR 015](../adr/015-client-server-react-rest.md)). Writes still check
+  `Origin`, now against the allowlist.
+- **Deferred (D12).** "Catalog recovery contract" and "Hosted recovery runner"
+  are deferred, not removed.
+- **Workflows and acceptance.** Steps 1, 2 and 6 become Members and Permissions
+  (ADR 019), AWS (ADR 016) and production only for v1 (D9). Step 5, "under local
+  workerd", becomes "against PostgreSQL in Docker Compose". "Dry-run the actual
+  Worker bundle" becomes "build the `homer-api` image".
+- **Name.** If accepted, this spec is renamed "Repository catalog" in phase P2.
+
 ## Architecture and contracts
 
 Cloudflare Workers serves the catalog API. A SQLite-backed Durable Object stores
