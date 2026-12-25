@@ -14,6 +14,7 @@ trap 'rm -rf "$tmp"' EXIT
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
+unset GITHUB_EVENT_NAME GITHUB_SHA
 
 failures=0
 
@@ -41,11 +42,20 @@ pr() {
   )
 }
 
-# expect <name> <true|false> <directory> [event]
+# expect <name> <true|false> <directory> [event] [sha]
+# Omit sha to use HEAD (or a dummy SHA if HEAD is unavailable).
+# Pass an empty string to leave GITHUB_SHA unset.
 expect() {
-  local name="$1" want="$2" dir="$3" event="${4-pull_request}" got
-  if got="$(cd "$dir" && EVENT_NAME="$event" GITHUB_OUTPUT='' GITHUB_STEP_SUMMARY='' \
-    bash "$classifier" 2>/dev/null)"; then
+  local name="$1" want="$2" dir="$3" event="${4-pull_request}" sha got
+  sha="${5-$(git -C "$dir" rev-parse --verify HEAD 2>/dev/null ||
+    echo 0000000000000000000000000000000000000000)}"
+  if got="$(
+    cd "$dir" || exit
+    if [[ -n "$sha" ]]; then
+      export GITHUB_SHA="$sha"
+    fi
+    EVENT_NAME="$event" GITHUB_OUTPUT='' GITHUB_STEP_SUMMARY='' bash "$classifier" 2>/dev/null
+  )"; then
     :
   else
     got="exit status $?"
@@ -61,6 +71,9 @@ expect() {
 edit_md() { echo more >>README.md && echo new >docs/new.md; }
 pr docs-only edit_md
 expect "Markdown-only pull request" false "$tmp/docs-only"
+expect "two-parent HEAD differs from GITHUB_SHA" true "$tmp/docs-only" pull_request \
+  "$(git -C "$tmp/docs-only" rev-parse HEAD^1)"
+expect "pull request with GITHUB_SHA unset" true "$tmp/docs-only" pull_request ""
 
 space_md() { echo new >"docs/two words.md"; }
 pr space-md space_md
@@ -89,6 +102,12 @@ expect "Markdown under .github/" true "$tmp/github-md"
 edit_ts() { echo 'export const a = 1;' >src/a.ts; }
 pr code edit_ts
 expect "TypeScript change" true "$tmp/code"
+
+docs_sha="$(git -C "$tmp/docs-only" rev-parse HEAD)"
+GIT_DIR="$tmp/docs-only/.git" GIT_WORK_TREE="$tmp/docs-only" \
+  expect "inherited Git checkout cannot fake a matching SHA" true "$tmp/code" pull_request "$docs_sha"
+GIT_OBJECT_DIRECTORY="$tmp/code/.git/objects" \
+  expect "inherited object directory cannot hide a docs merge" false "$tmp/docs-only" pull_request "$docs_sha"
 
 mixed() { echo more >>README.md && echo 'export const a = 1;' >src/a.ts; }
 pr mixed mixed
@@ -132,7 +151,8 @@ expect "not a git repository" true "$tmp/no-repo"
 
 # The step output and summary, as GitHub Actions reads them.
 out="$tmp/output" summary="$tmp/summary"
-(cd "$tmp/docs-only" && EVENT_NAME=pull_request GITHUB_OUTPUT="$out" \
+(cd "$tmp/docs-only" && GITHUB_EVENT_NAME=pull_request GITHUB_SHA="$(git rev-parse HEAD)" \
+  GITHUB_OUTPUT="$out" \
   GITHUB_STEP_SUMMARY="$summary" bash "$classifier" >/dev/null 2>&1)
 if [[ "$(cat "$out")" == "workspace=false" ]] && grep -qx '    docs/new.md' "$summary" &&
   grep -q 'workspace steps skipped' "$summary"; then

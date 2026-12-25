@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BUILD_INFO_PATH, buildInfo, readGit, render, writeBuildInfo } from "./build-info.mjs";
@@ -33,6 +33,22 @@ function workspace(t, version = "0.1.0") {
   const dir = temporary(t);
   writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "homer", version }) + "\n");
   return dir;
+}
+
+function gitIn(dir, ...args) {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith("GIT_")),
+  );
+  return execFileSync(
+    "git",
+    ["-c", "user.name=Homer test", "-c", "user.email=test@example.invalid", ...args],
+    {
+      cwd: dir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      env: { ...env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+    },
+  ).trim();
 }
 
 test("a clean checkout builds X.Y.Z+<7 characters of the commit>", (t) => {
@@ -106,6 +122,22 @@ test("writing twice leaves the file untouched when nothing changed", (t) => {
   assert.match(readFileSync(join(dir, BUILD_INFO_PATH), "utf8"), /0\.1\.0\+a1b2c3d\.dirty/);
 });
 
+test("a failed rename removes the temporary build file", (t) => {
+  const dir = workspace(t);
+  const target = join(dir, BUILD_INFO_PATH);
+  mkdirSync(target, { recursive: true });
+  assert.throws(() => writeBuildInfo(dir, fakeGit(dir)), { syscall: "rename" });
+  assert.equal(existsSync(`${target}.${process.pid}.tmp`), false);
+});
+
+test("a cleanup failure preserves the original write error", (t) => {
+  const dir = workspace(t);
+  const path = `${join(dir, BUILD_INFO_PATH)}.${process.pid}.tmp`;
+  // Both writing a file and removing it as a file fail on a directory.
+  mkdirSync(path, { recursive: true });
+  assert.throws(() => writeBuildInfo(dir, fakeGit(dir)), { syscall: "open", path });
+});
+
 test("real git: clean, changed, untracked, ignored, and no repository", (t) => {
   try {
     execFileSync("git", ["--version"], { stdio: "ignore" });
@@ -114,19 +146,14 @@ test("real git: clean, changed, untracked, ignored, and no repository", (t) => {
     return;
   }
   const dir = workspace(t);
-  const git = (...args) =>
-    execFileSync(
-      "git",
-      ["-c", "user.name=Homer test", "-c", "user.email=test@example.invalid", ...args],
-      { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
-    );
+  const git = (...args) => gitIn(dir, ...args);
   assert.equal(buildInfo(dir).buildVersion, "0.1.0+unknown", "a folder that is not a repository");
   git("init", "-q");
   assert.equal(buildInfo(dir).buildVersion, "0.1.0+unknown", "a repository with no commit");
   writeFileSync(join(dir, ".gitignore"), "ignored.txt\n");
   git("add", "-A");
   git("commit", "-q", "--no-gpg-sign", "-m", "fixture");
-  const head = git("rev-parse", "HEAD").trim().slice(0, 7);
+  const head = git("rev-parse", "HEAD").slice(0, 7);
   assert.equal(buildInfo(dir).buildVersion, `0.1.0+${head}`);
   writeFileSync(join(dir, "ignored.txt"), "x");
   assert.equal(buildInfo(dir).buildVersion, `0.1.0+${head}`, "an ignored file is not a change");
@@ -135,6 +162,53 @@ test("real git: clean, changed, untracked, ignored, and no repository", (t) => {
   rmSync(join(dir, "untracked.txt"));
   writeFileSync(join(dir, ".gitignore"), "ignored.txt\nmore\n");
   assert.equal(buildInfo(dir).buildVersion, `0.1.0+${head}.dirty`);
+});
+
+test("real git ignores an inherited Git directory, work tree and global excludes", (t) => {
+  try {
+    execFileSync("git", ["--version"], { stdio: "ignore" });
+  } catch {
+    t.skip("git is not installed");
+    return;
+  }
+  const dir = workspace(t);
+  const other = workspace(t, "0.2.0");
+  for (const checkout of [dir, other]) {
+    gitIn(checkout, "init", "-q");
+    gitIn(checkout, "add", "package.json");
+    gitIn(checkout, "commit", "-q", "--no-gpg-sign", "-m", "fixture");
+  }
+
+  const head = gitIn(dir, "rev-parse", "HEAD").slice(0, 7);
+  const home = temporary(t);
+  writeFileSync(join(home, ".gitconfig"), "[core]\n\texcludesFile = ~/ignore\n");
+  writeFileSync(join(home, "ignore"), "local.ts\n");
+  const moduleUrl = new URL("./build-info.mjs", import.meta.url).href;
+  const readCheckout = () =>
+    JSON.parse(
+      execFileSync(
+        process.execPath,
+        [
+          "--input-type=module",
+          "--eval",
+          `import { writeFileSync } from "node:fs";
+import { readGit } from ${JSON.stringify(moduleUrl)};
+writeFileSync(1, JSON.stringify(readGit(process.cwd())));`,
+        ],
+        {
+          cwd: dir,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "inherit"],
+          env: { ...process.env, HOME: home, GIT_DIR: join(other, ".git"), GIT_WORK_TREE: dir },
+        },
+      ),
+    );
+  assert.deepEqual(readCheckout(), { commit: head, dirty: false });
+  writeFileSync(join(dir, "local.ts"), "export {};\n");
+  assert.deepEqual(readCheckout(), { commit: head, dirty: true });
+  rmSync(join(dir, "local.ts"));
+  writeFileSync(join(dir, "package.json"), readFileSync(join(other, "package.json")));
+  assert.deepEqual(readCheckout(), { commit: head, dirty: true });
 });
 
 test("the build wrote this checkout's version into @zs-home/shared-contracts", async () => {
