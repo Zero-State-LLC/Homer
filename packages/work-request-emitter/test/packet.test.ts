@@ -78,10 +78,20 @@ describe("judgePacket", () => {
 
 describe("asciiJson", () => {
   it("escapes every character outside ASCII, and stays the same JSON", () => {
-    const value = { pain: "Danny’s “calendar” — naïve 🗓️" };
+    const value = { pain: "Danny’s “calendar” — naïve 🗓️\ufffe\uffff" };
     const text = asciiJson(value);
+    expect(text).toContain("\\ufffe\\uffff");
     expect([...text].every((c) => c.charCodeAt(0) < 128)).toBe(true);
     expect(JSON.parse(text)).toEqual(value);
+  });
+
+  it("escapes all 65,536 UTF-16 code units to pure ASCII and round-trips", () => {
+    const allUnits = Array.from({ length: 0x10000 }, (_, code) => String.fromCharCode(code)).join(
+      "",
+    );
+    const text = asciiJson({ allUnits });
+    expect([...text].every((c) => c.charCodeAt(0) < 128)).toBe(true);
+    expect(JSON.parse(text)).toEqual({ allUnits });
   });
 });
 

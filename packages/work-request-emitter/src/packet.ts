@@ -48,7 +48,7 @@ export function judgePacket(request: unknown, authorModel: string, now: Date): o
 export function asciiJson(value: unknown): string {
   return (
     JSON.stringify(value, null, 2).replace(
-      /[\u0080-￿]/g,
+      /[\u0080-\uffff]/g,
       (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
     ) + "\n"
   );

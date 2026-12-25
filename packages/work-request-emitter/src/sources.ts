@@ -1,4 +1,5 @@
 import {
+  isRecord,
   readGitHubIssue,
   readLinearIssue,
   readManualRequest,
@@ -24,8 +25,8 @@ export class SourceUnreachableError extends Error {
   }
 }
 
-const LINEAR_SOURCE = /^linear:(ZER-[0-9]+)$/;
-const GITHUB_SOURCE = /^github:([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)#([0-9]+)$/;
+const LINEAR_SOURCE = /^linear:(ZER-[1-9][0-9]*)$/;
+const GITHUB_SOURCE = /^github:([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)#([1-9][0-9]*)$/;
 const MANUAL_SOURCE = /^manual:([a-z0-9-]+)$/;
 
 const LINEAR_QUERY = `query WorkRequestSource($id: String!) {
@@ -59,14 +60,28 @@ export async function readSource(
 ): Promise<WorkRequestResult<WorkRequestSource>> {
   const linear = LINEAR_SOURCE.exec(source);
   if (linear !== null) {
-    const raw = await fetchLinearIssue(linear[1] ?? "", readers);
-    return raw === undefined ? notFound() : readLinearIssue(raw);
+    const identifier = linear[1] ?? "";
+    const raw = await fetchLinearIssue(identifier, readers);
+    if (raw === undefined) return notFound();
+    // Linear can resolve a previous identifier to a different Task.
+    // Check before readLinearIssue so another Task's fields or refusal never leak.
+    if (typeof raw["identifier"] === "string" && raw["identifier"] !== identifier) {
+      return {
+        ok: false,
+        code: "source_not_found",
+        field: "identifier",
+        detail: "Linear returned a different Task.",
+      };
+    }
+    return readLinearIssue(raw);
   }
   const github = GITHUB_SOURCE.exec(source);
   if (github !== null) {
     const [, owner = "", repo = "", issue = ""] = github;
-    const raw = await fetchGitHubIssue(owner, repo, issue, readers.run);
-    return raw === undefined ? notFound() : readGitHubIssue(source, raw);
+    if (repo !== "." && repo !== "..") {
+      const raw = await fetchGitHubIssue(owner, repo, issue, readers.run);
+      return raw === undefined ? notFound() : readGitHubIssue(source, raw);
+    }
   }
   const manual = MANUAL_SOURCE.exec(source);
   if (manual !== null) {
@@ -90,7 +105,10 @@ export async function readSource(
   };
 }
 
-async function fetchLinearIssue(identifier: string, readers: SourceReaders): Promise<unknown> {
+async function fetchLinearIssue(
+  identifier: string,
+  readers: SourceReaders,
+): Promise<Record<string, unknown> | undefined> {
   const apiKey = await readers.linearApiKey();
   const controller = new AbortController();
   const timer = setTimeout(() => {
@@ -112,17 +130,58 @@ async function fetchLinearIssue(identifier: string, readers: SourceReaders): Pro
       throw new SourceUnreachableError("Linear", `HTTP ${String(response.status)}.`);
     }
     const payload: unknown = await response.json().catch(() => undefined);
-    if (typeof payload !== "object" || payload === null) {
-      throw new SourceUnreachableError("Linear", "the response is not JSON.");
+    if (!isRecord(payload)) {
+      throw new SourceUnreachableError("Linear", "the response has no valid data.");
     }
-    const data = (payload as { data?: unknown }).data;
-    const issue =
-      typeof data === "object" && data !== null ? (data as { issue?: unknown }).issue : undefined;
-    // Linear answers an unknown identifier with a null issue and an error entry.
-    return issue === null || issue === undefined ? undefined : issue;
+    const data = payload["data"];
+    const errors = payload["errors"];
+    if (errors !== undefined && !Array.isArray(errors)) {
+      throw new SourceUnreachableError("Linear", "the GraphQL errors field is invalid.");
+    }
+    const isSingleMissingIssue =
+      Array.isArray(errors) && errors.length === 1 && missingLinearIssue(errors[0]);
+    // Linear's Query.issue: Issue! is non-null, so a missing Task can bubble null to data.
+    // Never print GraphQL error messages.
+    if (data === null) {
+      if (isSingleMissingIssue) return undefined;
+      throw new SourceUnreachableError(
+        "Linear",
+        Array.isArray(errors) && errors.length > 0
+          ? "the GraphQL query failed."
+          : "the response has no valid data.",
+      );
+    }
+    if (!isRecord(data)) {
+      throw new SourceUnreachableError("Linear", "the response has no valid data.");
+    }
+    const issue = data["issue"];
+    // A partial GraphQL response can have HTTP 200. Never print its error messages.
+    if (Array.isArray(errors) && errors.length > 0) {
+      if (issue === null && isSingleMissingIssue) return undefined;
+      throw new SourceUnreachableError("Linear", "the GraphQL query failed.");
+    }
+    if (issue === null) return undefined;
+    if (!isRecord(issue)) {
+      throw new SourceUnreachableError("Linear", "the response has no valid issue field.");
+    }
+    return issue;
   } finally {
     clearTimeout(timer);
   }
+}
+
+function missingLinearIssue(error: unknown): boolean {
+  if (!isRecord(error)) return false;
+  const path = error["path"];
+  if (!Array.isArray(path) || path.length !== 1 || path[0] !== "issue") return false;
+  const extensions = error["extensions"];
+  if (extensions !== undefined && !isRecord(extensions)) return false;
+  const code = extensions?.["code"];
+  return (
+    code === "ENTITY_NOT_FOUND" ||
+    ((code === "INVALID_INPUT" || code === undefined) &&
+      error["message"] === "Entity not found: Issue")
+  );
 }
 
 async function fetchGitHubIssue(
@@ -133,7 +192,13 @@ async function fetchGitHubIssue(
 ): Promise<unknown> {
   const result = await run("gh", ["api", `repos/${owner}/${repo}/issues/${issue}`]);
   if (result.code !== 0) {
-    if (/HTTP 404|Not Found/.test(result.stderr)) return undefined;
+    if (
+      result.code > 0 &&
+      (/HTTP 404\b/.test(result.stderr) ||
+        (!/HTTP \d{3}\b/.test(result.stderr) && /\bNot Found\b/.test(result.stderr)))
+    ) {
+      return undefined;
+    }
     throw new SourceUnreachableError("GitHub", "`gh api` failed; check `gh auth status`.");
   }
   try {
