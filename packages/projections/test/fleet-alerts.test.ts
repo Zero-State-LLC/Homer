@@ -40,6 +40,14 @@ it("raises nothing before the first report, or for a healthy fleet", () => {
   expect(alerts(snapshot())).toEqual([]);
 });
 
+it("requires both a valid collection clock and a finite caller clock once a Fleet Report arrives", () => {
+  expect(alerts(null, NaN)).toEqual([]);
+  expect(() => alerts(snapshot(), NaN)).toThrow(new RangeError("invalid_now"));
+  for (const collectedAt of ["invalid", "2026-02-30T18:00:00Z"]) {
+    expect(() => alerts(snapshot({ collectedAt }))).toThrow(new RangeError("invalid_now"));
+  }
+});
+
 it("raises fleet:<machineId>:<rule> for each firing alert but concurrency", () => {
   const since = iso(T0 - 60_000);
   const hot = machine({
