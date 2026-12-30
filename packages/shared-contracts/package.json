@@ -25,7 +25,7 @@
     "build": "node ../../scripts/build-info.mjs && tsc -p tsconfig.build.json && node scripts/generate-worker-validator.mjs"
   },
   "dependencies": {
-    "ajv": "8.20.0",
+    "ajv": "8.21.0",
     "ajv-formats": "3.0.1"
   }
 }
